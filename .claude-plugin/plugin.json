@@ -1,0 +1,7 @@
+{
+  "name": "launchproof",
+  "description": "Local evidence checks for repository launch readiness.",
+  "version": "0.1.0",
+  "author": {"name": "Madhav Sunil"},
+  "skills": "./skills/"
+}

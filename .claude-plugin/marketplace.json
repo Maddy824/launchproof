@@ -1,0 +1,7 @@
+{
+  "name": "launchproof",
+  "owner": {"name": "Madhav Sunil"},
+  "plugins": [
+    {"name": "launchproof", "source": "./", "description": "Local evidence checks for repository launch readiness."}
+  ]
+}
