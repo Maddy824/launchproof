@@ -1,0 +1,253 @@
+[
+  {
+    "id": "hn",
+    "name": "Hacker News",
+    "source_url": "https://news.ycombinator.com/showhn.html",
+    "topics": [
+      "developer",
+      "opensource"
+    ],
+    "rules_summary": "Confirm Show HN eligibility and that people can try the project; no vote solicitation.",
+    "required_format": "Show HN title and maker comment",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "lobsters",
+    "name": "Lobsters",
+    "source_url": "https://lobste.rs/about",
+    "topics": [
+      "developer",
+      "opensource"
+    ],
+    "rules_summary": "Confirm account eligibility, topical relevance and tags.",
+    "required_format": "Relevant tags and technical discussion",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "devto",
+    "name": "dev.to",
+    "source_url": "https://dev.to/terms",
+    "topics": [
+      "developer",
+      "opensource"
+    ],
+    "rules_summary": "Confirm editorial and community guidelines.",
+    "required_format": "Article with reproducible walkthrough",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "producthunt",
+    "name": "Product Hunt",
+    "source_url": "https://www.producthunt.com/community-guidelines",
+    "topics": [
+      "product"
+    ],
+    "rules_summary": "Confirm maker and launch eligibility; no vote solicitation.",
+    "required_format": "Product listing and maker comment",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "linkedin",
+    "name": "LinkedIn",
+    "source_url": "https://www.linkedin.com/legal/professional-community-policies",
+    "topics": [
+      "product",
+      "developer"
+    ],
+    "rules_summary": "Confirm professional community policies.",
+    "required_format": "Concise project update",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "x",
+    "name": "X",
+    "source_url": "https://help.x.com/en/rules-and-policies/x-rules",
+    "topics": [
+      "product"
+    ],
+    "rules_summary": "Confirm current length and spam policies.",
+    "required_format": "Short verified description and link",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-programming",
+    "name": "r/programming",
+    "source_url": "https://www.reddit.com/r/programming/about/rules",
+    "topics": [
+      "developer"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-opensource",
+    "name": "r/opensource",
+    "source_url": "https://www.reddit.com/r/opensource/about/rules",
+    "topics": [
+      "opensource"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-sideproject",
+    "name": "r/SideProject",
+    "source_url": "https://www.reddit.com/r/SideProject/about/rules",
+    "topics": [
+      "product"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-webdev",
+    "name": "r/webdev",
+    "source_url": "https://www.reddit.com/r/webdev/about/rules",
+    "topics": [
+      "web"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-python",
+    "name": "r/Python",
+    "source_url": "https://www.reddit.com/r/Python/about/rules",
+    "topics": [
+      "python"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Check Showcase flair and What My Project Does / Target Audience / Comparison sections.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-devops",
+    "name": "r/devops",
+    "source_url": "https://www.reddit.com/r/devops/about/rules",
+    "topics": [
+      "devops"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-selfhosted",
+    "name": "r/selfhosted",
+    "source_url": "https://www.reddit.com/r/selfhosted/about/rules",
+    "topics": [
+      "selfhosted"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-rust",
+    "name": "r/rust",
+    "source_url": "https://www.reddit.com/r/rust/about/rules",
+    "topics": [
+      "rust"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-golang",
+    "name": "r/golang",
+    "source_url": "https://www.reddit.com/r/golang/about/rules",
+    "topics": [
+      "go"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-javascript",
+    "name": "r/javascript",
+    "source_url": "https://www.reddit.com/r/javascript/about/rules",
+    "topics": [
+      "javascript"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-node",
+    "name": "r/node",
+    "source_url": "https://www.reddit.com/r/node/about/rules",
+    "topics": [
+      "node"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-machinelearning",
+    "name": "r/MachineLearning",
+    "source_url": "https://www.reddit.com/r/MachineLearning/about/rules",
+    "topics": [
+      "ml"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Check whether the project tag is required.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  },
+  {
+    "id": "reddit-commandline",
+    "name": "r/commandline",
+    "source_url": "https://www.reddit.com/r/commandline/about/rules",
+    "topics": [
+      "cli"
+    ],
+    "rules_summary": "Check community rules and whether self-promotion is allowed.",
+    "required_format": "Confirm the applicable flair and current title/body requirements.",
+    "self_promotion_limits": "Unknown; confirm limits and eligibility before posting.",
+    "best_posting_window": "No verified recommendation.",
+    "last_checked": null
+  }
+]
