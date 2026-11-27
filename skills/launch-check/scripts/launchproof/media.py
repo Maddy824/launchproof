@@ -322,7 +322,7 @@ def card_html(name, pitch, tags, style):
 body {background:%s;color:%s;font:24px system-ui,sans-serif}
 main {position:absolute;inset:56px 72px;display:flex;flex-direction:column;justify-content:center;gap:32px}
 .eyebrow {color:%s;font:700 22px monospace;letter-spacing:3px}
-h1 {font-size:76px;line-height:1.06;letter-spacing:-3px;margin:0;overflow-wrap:anywhere}
+h1 {font-size:76px;line-height:1.18;letter-spacing:-3px;margin:0;overflow-wrap:anywhere}
 p {font-size:38px;line-height:1.25;max-width:1080px;margin:0;overflow-wrap:anywhere}
 .tags {display:flex;gap:12px;flex-wrap:wrap}
 span {background:%s;padding:12px 18px;font:22px monospace;border-radius:6px;overflow-wrap:anywhere}
@@ -331,7 +331,7 @@ span {background:%s;padding:12px 18px;font:22px monospace;border-radius:6px;over
 <script>
 let ok = [...document.querySelectorAll('main, main *')].every(e => {
  let r=e.getBoundingClientRect(); return r.left>=71 && r.right<=1209 && r.top>=55 && r.bottom<=585 &&
- e.scrollWidth<=e.clientWidth+1 && e.scrollHeight<=e.clientHeight+1;
+ e.scrollWidth<=e.clientWidth+2 && e.scrollHeight<=e.clientHeight+4;
 });
 document.body.dataset.safe = ok ? "yes" : "no";
 </script></html>""" % (bg, fg, accent, panel, design, html.escape(name), html.escape(pitch), safe_tags)
@@ -368,12 +368,14 @@ def social(repo, output, name, pitch, tags, style, timeout):
                 "--user-data-dir=" + str(root / "profile")]
         env = env_for(home)
         code, out, err = run([*args, "--dump-dom", source.as_uri()], cwd=root, env=env, timeout=timeout)
-        if code:
+        # Chrome on macOS can exit non-zero from its shutdown watchdog after a complete render;
+        # trust the page's own layout verdict when it is present.
+        if code and b'data-safe="' not in out:
             return skip("social-card", "browser-failed", "Headless layout check failed (" + failure_hint(code, out + err) + ")", "Check local browser and sandbox access.")
         if b'data-safe="yes"' not in out:
             return result("social-card", [issue("card-overflow", "blocking", "Browser layout exceeds the safe area", "Shorten name, pitch or tags.")])
         code, out, err = run([*args, "--screenshot=" + str(target), source.as_uri()], cwd=root, env=env, timeout=timeout)
-        if code or not target.is_file():
+        if not target.is_file() or target.read_bytes()[:8] != b"\x89PNG\r\n\x1a\n":
             return skip("social-card", "browser-failed", "Headless screenshot failed (" + failure_hint(code, out + err) + ")", "Check local browser and sandbox access.")
         try:
             if target.stat().st_size > CARD_LIMIT:

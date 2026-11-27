@@ -276,10 +276,12 @@ class ProofTests(RepoTest):
         value = self.token()
         self.create("# Example\n\nThere are 9 widgets. " + value + " " + "a" * 200 + "\n"
                     "There are 8 widgets. [Broken](missing.md) [Also broken](other.md)\n"
+                    "There are 7 widgets. " + "b" * 200 + "\n"
                     "\n## Quickstart\n```sh\nprintf ok\n```\n")
         report = verify(self.repo, execute=True)
         self.assertNotIn(value, json.dumps(report))
-        self.assertIn("...", report["claims"][0]["claim"])
+        self.assertIn("withheld", report["claims"][0]["claim"])
+        self.assertTrue(any(c["claim"].endswith('..."') for c in report["claims"]))
         row = next(f for f in report["findings"] if f.get("line") == 4)
         self.assertEqual(set(finding_kinds(row)), {"broken-link", "unverified-claim"})
         self.assertEqual(row["severity"], "blocking")
@@ -437,6 +439,17 @@ class LaunchTests(RepoTest):
         for entry in destination.glob("*/scripts/*.py"):
             self.assertEqual(run([sys.executable, "-B", str(entry), "--help"], cwd=self.base)[0], 0, entry.name)
 
+
+
+class WithheldQuoteTest(unittest.TestCase):
+    def test_private_key_body_is_never_quoted(self):
+        from launchproof import proof
+        text = "Has 3 parts.\n-----BEGIN RSA " + "PRIVATE KEY-----\nabcDEF123ghiJKL456\nline 9 of key\n-----END RSA " + "PRIVATE KEY-----\nAfter 2.\n"
+        proof._WITHHELD.clear()
+        proof._WITHHELD.update(proof.withheld_lines(text))
+        self.assertIn("withheld", proof.claim_quote("line 9 of key"))
+        self.assertIn("withheld", proof.claim_quote("abcDEF123ghiJKL456"))
+        self.assertEqual(proof.claim_quote("After 2."), '"After 2."')
 
 if __name__ == "__main__":
     unittest.main()

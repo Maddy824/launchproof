@@ -2,7 +2,7 @@
 
 launchproof checks the repository, README and release material you are about to publish. Run it directly or use the skills with your coding agent.
 
-Demo: `docs/demo.gif` (recording pending).
+![launchproof catching a planted credential, a wrong README number and a broken quickstart](docs/demo.gif)
 
 ## What it caught in real repositories
 

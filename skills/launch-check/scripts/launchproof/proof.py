@@ -155,7 +155,30 @@ def evidence_value(out):
     return val if re.fullmatch(r"-?\d+(?:\.\d+)?(?:\s?(?:ms|s|MB|KB|GB|%))?", val) else None
 
 
+_WITHHELD = set()
+
+
+def withheld_lines(text):
+    """Lines touched by any sensitive match in the whole text, including matches that span lines."""
+    from .leaks import ASSIGNED, PATTERNS
+    starts, pos = [], 0
+    for line in text.splitlines(True):
+        starts.append(pos)
+        pos += len(line)
+    lines = text.splitlines()
+    hit = set()
+    block = re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)")
+    for pattern in [ASSIGNED, block, *PATTERNS.values()]:
+        for m in pattern.finditer(text):
+            first = sum(1 for s in starts if s <= m.start())
+            last = sum(1 for s in starts if s <= max(m.end() - 1, m.start()))
+            hit.update(lines[i - 1].strip() for i in range(first, last + 1) if 0 < i <= len(lines))
+    return {h for h in hit if h}
+
+
 def claim_quote(line):
+    if line.strip() in _WITHHELD:
+        return '"[line withheld: possible sensitive value]"'
     clean = " ".join(redact_text(line).split())
     clean = "".join(c if c.isprintable() else "?" for c in clean)
     return '"' + (clean[:157] + "..." if len(clean) > 160 else clean) + '"'
@@ -173,6 +196,8 @@ def verify(repo, execute=False, timeout=45, check_web=False):
         text = content.decode("utf-8")
     except UnicodeError:
         return result("readme-proof", [issue("readme", "should fix", "README is not UTF-8", "Save a UTF-8 README.")], claims=[], steps=[])
+    _WITHHELD.clear()
+    _WITHHELD.update(withheld_lines(text))
     prose, blocks, contracts, problems = parse(text)
     findings = link_checks(repo, path, prose, check_web)
     claims, steps, pending = [], [], []

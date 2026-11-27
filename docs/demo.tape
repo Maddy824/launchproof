@@ -1,7 +1,7 @@
 Output docs/demo.gif
 Set Shell "bash"
-Set FontSize 20
-Set Width 1160
+Set FontSize 18
+Set Width 1280
 Set Height 560
 Set Framerate 15
 Set TypingSpeed 0ms

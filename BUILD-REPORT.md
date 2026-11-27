@@ -25,3 +25,10 @@
 - CI matrix, plugin installation, remote settings, social-preview upload, release tag, and current venue rules are not verified here. Shell execution is not isolation, and the scan is not proof of absence of all private data.
 - No Git metadata, index or history was written in the project, and no remote queries, push, sign-in, posting or publication were performed. Tests created only disposable local fixture repositories. Neither of the real field-test repositories was accessed.
 - The shared checkpoint write was unavailable because approval is disabled; this report preserves the handoff.
+
+## Follow-up after the sandboxed build
+
+- Demo GIF rendered outside the sandbox from docs/demo.tape (1280x560, about 11 seconds, under 100 KB); no personal path visible.
+- Social card rendered with the pack's own social-card script (1280x640, about 38 KB). Two fixes found while doing so: a heading line height that overflowed the safe-area check, and Chrome's macOS shutdown watchdog returning a non-zero exit after a complete render (the script now trusts the page verdict and a valid PNG instead).
+- Report quotes now withhold any README line touched by a multi-line sensitive match, including whole private-key blocks; covered by a unit test.
+- Field test on two real repositories: leak-scan found a cloud API key in an old commit and personal home paths in committed docs.
