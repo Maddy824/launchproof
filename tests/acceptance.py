@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/launch-check/scripts"))
 sys.path.insert(0, str(ROOT / "examples"))
-from launchproof.common import files, git, head, run
+from launchproof.common import files, finding_kinds, git, head, run
 from run_fixture import materialize
 
 
@@ -99,7 +99,7 @@ def main():
             code, out, _ = run([sys.executable, "-B", str(script), str(fixture), "--json", *options], cwd=ROOT, timeout=90)
             try:
                 data = json.loads(out)
-                observed = {f["rule"] for f in data["findings"]}
+                observed = {kind for f in data["findings"] for kind in finding_kinds(f)}
                 ok = code == 1 and data["status"] == "blocked" and expected <= observed
             except (ValueError, KeyError, TypeError):
                 ok = False

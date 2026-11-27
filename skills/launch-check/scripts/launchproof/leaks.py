@@ -1,4 +1,5 @@
 """Read-only, redacted publication audit."""
+from bisect import bisect_right
 import ipaddress
 import json
 import math
@@ -30,6 +31,22 @@ ALLOW_NAME = ".launchproof-allowlist.json"
 
 def entropy(value):
     return -sum((value.count(c) / len(value)) * math.log2(value.count(c) / len(value)) for c in set(value))
+
+
+def redact_text(text):
+    """Avoid echoing recognized sensitive values in evidence excerpts."""
+    text = ASSIGNED.sub(lambda m: m.group().replace(m.group(1), "[redacted]"), text)
+    for pattern in PATTERNS.values():
+        text = pattern.sub("[redacted]", text)
+    def private_url(m):
+        try:
+            addr = ipaddress.ip_address(m.group(1).strip("[]"))
+            if addr.is_private and not addr.is_loopback:
+                return "[redacted URL]"
+        except ValueError:
+            pass
+        return m.group()
+    return URL.sub(private_url, text)
 
 
 def decoded_text(data, name):
@@ -163,7 +180,7 @@ def inflate(data):
 
 def scan(repo, max_bytes=LIMIT):
     repo = repo.resolve()
-    findings, seen, scanned = [], {}, set()
+    findings, locations, scanned = [], {}, set()
     allow = set()
     try:
         allow_path = repo / ALLOW_NAME
@@ -178,56 +195,94 @@ def scan(repo, max_bytes=LIMIT):
     except (ValueError, KeyError, TypeError, OSError):
         findings.append(issue("allowlist", "blocking", "Invalid allowlist", "Use exact path, rule, sha256 and reason entries."))
 
-    def record(name, rule, match, origin, severity="blocking"):
+    def record(name, rule, match, origin, location="file"):
         fingerprint = digest(match.encode("utf-8", errors="replace"))
-        key = (name, rule, fingerprint)
-        if key in allow:
+        if (name, rule, fingerprint) in allow:
             return
-        if key in seen:
-            prior = seen[key]
-            if origin not in prior["origins"]:
-                prior["origins"].append(origin)
-                prior["message"] = prior["path"] + " (" + prior["origins"][0] + "; " + str(len(prior["origins"]) - 1) + " more locations)"
-            return
-        shown = name if not any(p.search(name) for p in PATTERNS.values()) else "[redacted path]"
-        shown = "".join(c if c.isprintable() else "?" for c in shown)
-        fix = ("Rotate/revoke the credential first; remove it from current files and all affected history."
-               if rule in SECRET_RULES else "Remove personal data or document an exact reviewed exception.")
-        if rule == "unscanned-file":
-            fix = "Audit the actual bytes separately, including submodules; do not publish with incomplete coverage."
-        elif rule == "lfs-pointer":
-            fix = "Audit the actual large-file object and verify that a fresh release checkout can obtain it."
-        elif rule == "env-file":
-            fix = "Review values, rotate any exposed credentials, and use a sanitized example instead."
-        elif rule == "metadata-unreadable":
-            fix = "Inspect metadata with a trusted image tool or regenerate the image safely."
-        finding = issue(rule, severity, shown + " (" + origin + ")", fix,
-                        path=shown, fingerprint=fingerprint, origins=[origin])
-        seen[key] = finding
-        findings.append(finding)
+        locations.setdefault((name, origin, location), set()).add((rule, fingerprint))
 
-    def text_scan(name, text, origin):
+    def text_scan(name, text, origin, source="line", already_seen=None):
+        # Scan whole text so whitespace in an assignment may span lines.
+        # A decoded view should not count matches already present in raw bytes.
+        breaks = [m.end() for m in re.finditer(r"\r\n|[\r\n\v\f\x85\u2028\u2029]", text)]
+        matches = set()
+        def locate(rule, value, start):
+            fingerprint = digest(value.encode("utf-8", errors="replace"))
+            matches.add((rule, fingerprint))
+            if already_seen is None or (rule, fingerprint) not in already_seen:
+                record(name, rule, value, origin, source + " " + str(bisect_right(breaks, start) + 1))
         for rule, pattern in PATTERNS.items():
             for m in pattern.finditer(text):
                 value = m.group()
                 if rule == "email" and value.lower().endswith("@users.noreply.github.com"):
                     continue
-                record(name, rule, value, origin)
+                locate(rule, value, m.start())
         for m in ASSIGNED.finditer(text):
             value = m.group(1)
             if entropy(value) >= 3.6 and not re.fullmatch(r"[a-fA-F0-9]{40,64}", value):
-                record(name, "entropy", value, origin)
+                locate("entropy", value, m.start(1))
         for m in URL.finditer(text):
             try:
                 addr = ipaddress.ip_address(m.group(1).strip("[]"))
                 if addr.is_private and not addr.is_loopback:
-                    record(name, "private-url", m.group(), origin)
+                    locate("private-url", m.group(), m.start())
             except ValueError:
                 pass
+        return matches
+
+    def grouped_findings():
+        # Union locations sharing a fingerprint within the same file. This
+        # also handles a provider match overlapping an entropy match with a
+        # different span, and copies where other matches differ by revision.
+        entries = list(locations.items())
+        parents = list(range(len(entries)))
+        seen = {}
+        def find(i):
+            while parents[i] != i:
+                parents[i] = parents[parents[i]]
+                i = parents[i]
+            return i
+        for i, ((name, origin, location), matches) in enumerate(entries):
+            for _, fingerprint in matches:
+                key = (name, fingerprint)
+                if key in seen:
+                    parents[find(i)] = find(seen[key])
+                else:
+                    seen[key] = i
+        groups = {}
+        for i, ((name, origin, location), matches) in enumerate(entries):
+            group = groups.setdefault((name, find(i)), {"matches": set(), "locations": set()})
+            group["matches"].update(matches)
+            group["locations"].add((origin, location))
+        order = list(PATTERNS) + ["entropy"]
+        for (name, _), group in groups.items():
+            matches = sorted(group["matches"], key=lambda m: (order.index(m[0]) if m[0] in order else len(order), m))
+            kinds = list(dict.fromkeys(rule for rule, _ in matches))
+            places = sorted(group["locations"], key=lambda p: (p[0] != "working", p))
+            origins = list(dict.fromkeys(origin for origin, _ in places))
+            shown = redact_text(name)
+            shown = "".join(c if c.isprintable() else "?" for c in shown)
+            fixes = []
+            if SECRET_RULES.intersection(kinds):
+                fixes.append("Rotate/revoke the credential first; remove it from current files and all affected history.")
+            if any(rule in PATTERNS and rule not in SECRET_RULES or rule in {"private-url", "image-metadata"} for rule in kinds):
+                fixes.append("Remove personal data or document an exact reviewed exception.")
+            for rule, fix in (("unscanned-file", "Audit the actual bytes separately, including submodules; do not publish with incomplete coverage."),
+                              ("lfs-pointer", "Audit the actual large-file object and verify that a fresh release checkout can obtain it."),
+                              ("env-file", "Review values, rotate any exposed credentials, and use a sanitized example instead."),
+                              ("metadata-unreadable", "Inspect metadata with a trusted image tool or regenerate the image safely.")):
+                if rule in kinds:
+                    fixes.append(fix)
+            labels = [origin + ": " + location for origin, location in places]
+            message = shown + " (" + labels[0] + ("; " + str(len(labels)) + " locations" if len(labels) > 1 else "") + ")"
+            yield issue(kinds[0], "blocking", message, " ".join(fixes), path=shown,
+                        kinds=kinds, fingerprint=matches[0][1],
+                        matches=[{"rule": rule, "fingerprint": fingerprint} for rule, fingerprint in matches],
+                        origins=origins, locations=labels, location_count=len(labels))
 
     def inspect(name, data, origin):
         scanned.add((name, digest(data)))
-        text_scan(name, name, origin)
+        text_scan(name, name, origin, "filename")
         if data.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
             record(name, "lfs-pointer", name, origin)
         base = Path(name).name
@@ -243,12 +298,13 @@ def scan(repo, max_bytes=LIMIT):
                             if tag in tags:
                                 record(name, "image-metadata", label, origin)
                     else:
-                        text_scan(name, value.decode("utf-8", "replace"), origin)
+                        text_scan(name, value.decode("utf-8", "replace"), origin, "metadata line")
             except (ValueError, IndexError, struct.error, zlib.error):
                 record(name, "metadata-unreadable", name, origin)
         elif b"\0" not in data[:4096] or data.startswith((b"\xff\xfe", b"\xfe\xff")):
-            for text in decoded_text(data, name):
-                text_scan(name, text, origin)
+            seen_text = set()
+            for i, text in enumerate(decoded_text(data, name)):
+                seen_text.update(text_scan(name, text, origin, "line" if i == 0 else "decoded line", seen_text))
         # Binary payloads, raster pixels and archives are outside text scanning.
 
     def skipped(name, origin):
@@ -322,6 +378,7 @@ def scan(repo, max_bytes=LIMIT):
                 inspect(name, blob, "object " + oid[:12])
     else:
         findings.append(issue("history-incomplete", "blocking", "Not a git root", "Initialize or use the complete repository root before publishing."))
+    findings.extend(grouped_findings())
     return result("leak-scan", findings, coverage={"unique_path_contents": len(scanned),
                   "history_path_objects": len(objects), "allowlist_entries": len(allow),
                   "limits": "Reachable refs, HEAD, index and working files; no deleted/unreachable objects, archive contents, raster OCR or arbitrary binaries."},

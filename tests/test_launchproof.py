@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/launch-check/scripts"))
 sys.path.insert(0, str(ROOT / "examples"))
 from launchproof.check import check
-from launchproof.common import digest, git, run, safe_path
+from launchproof.automatic import file_command, test_command, test_total
+from launchproof.common import digest, finding_kinds, git, markdown, run, safe_path
 from launchproof.leaks import scan
 from launchproof.media import card_html, demo, gif_info, make_tape, png_info, social
 from launchproof.posts import draft
@@ -22,7 +23,7 @@ from run_fixture import materialize
 
 
 def rules(report):
-    return {f["rule"] for f in report["findings"]}
+    return {kind for f in report["findings"] for kind in finding_kinds(f)}
 
 
 def commit(repo, message="Synthetic change"):
@@ -149,6 +150,26 @@ class LeakTests(RepoTest):
         report = scan(self.repo)
         self.assertNotIn("vcs-token", rules(report))
 
+    def test_overlapping_detectors_and_repeated_locations_are_one_finding(self):
+        self.create()
+        value = "AI" + "za" + "0123456789abcdefghijklmnopqrstuvwxyz"[:35]
+        data = "api_key = " + value + "\napi_key = " + value + "\n"
+        (self.repo / "settings.txt").write_text(data, encoding="utf-8")
+        commit(self.repo)
+        for report, prefix in ((scan(self.repo), ""), (check(self.repo), "leak-scan:")):
+            findings = [f for f in report["findings"] if f.get("path") == "settings.txt"]
+            self.assertEqual(len(findings), 1, findings)
+            row = findings[0]
+            self.assertEqual(set(row["kinds"]), {prefix + "cloud-key", prefix + "entropy"})
+            self.assertEqual(row["location_count"], 4)  # two lines, working plus committed blob
+            self.assertEqual({m["fingerprint"] for m in row["matches"]}, {digest(value.encode())})
+            self.assertNotIn(value, json.dumps(report))
+        (self.repo / ".launchproof-allowlist.json").write_text(json.dumps([{
+            "path": "settings.txt", "rule": "cloud-key", "sha256": digest(value.encode()), "reason": "synthetic"
+        }]), encoding="utf-8")
+        row = next(f for f in scan(self.repo)["findings"] if f.get("path") == "settings.txt")
+        self.assertEqual(row["kinds"], ["entropy"])
+
     def test_entropy_and_provider_patterns(self):
         self.create()
         (self.repo / "settings.txt").write_text("api_key = " + "A8sK3mP7vQ2wR9zY4hT6nU5dE1bF" + "\n" +
@@ -179,6 +200,90 @@ class ProofTests(RepoTest):
         self.create("# Example\n\nThere are 9 widgets.\n\n## Quickstart\n```python\nprint(1)\n```\n")
         report = verify(self.repo)
         self.assertTrue({"unverified-claim", "unsupported-quickstart", "execution-required"} <= rules(report))
+        self.assertEqual(report["status"], "review")
+        unknown = next(f for f in report["findings"] if f["rule"] == "unverified-claim")
+        self.assertIn('"There are 9 widgets."', unknown["message"])
+        self.assertEqual(unknown["severity"], "should fix")
+
+    def test_test_counts_and_explicit_file_command(self):
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_app.py").write_text(
+            "import unittest\nclass App(unittest.TestCase):\n"
+            "    def test_one(self): self.assertTrue(True)\n"
+            "    def test_two(self): self.assertTrue(True)\n", encoding="utf-8")
+        self.create("# Example\n\nThere are 2 tests.\nThere are 3 tests.\n"
+                    "There are 2 files (`git ls-files | wc -l`).\nThere are 9 files.\n"
+                    "\n## Quickstart\n```sh\nprintf ok\n```\n\n## Tests\n"
+                    "Run `python3 -m unittest discover -s tests`.\n")
+        without_run = verify(self.repo)
+        self.assertTrue(all(r["status"] == "cannot check automatically" for r in without_run["claims"]))
+        report = verify(self.repo, execute=True)
+        rows = {r["line"]: r for r in report["claims"]}
+        self.assertEqual(rows[3]["status"], "verified")
+        self.assertEqual(rows[4]["status"], "wrong")
+        self.assertEqual(rows[4]["observed"], "2")
+        self.assertEqual(rows[5]["status"], "verified")
+        self.assertEqual(rows[6]["status"], "cannot check automatically")
+        self.assertEqual(report["status"], "review")
+        self.assertTrue(all(f["severity"] == "should fix" for f in report["findings"]))
+
+    def test_ambiguous_count_not_promoted(self):
+        self.create("# Example\n\nAt least 2 tests.\n2 tests and 3 files.\n"
+                    "\n## Quickstart\n```sh\nprintf ok\n```\n")
+        report = verify(self.repo, execute=True)
+        self.assertTrue(all(r["status"] == "cannot check automatically" for r in report["claims"]))
+
+    def test_test_runner_recognition_and_summaries(self):
+        examples = [
+            ("pytest -q", "pytest", b"=== 5 passed in 0.11s ===", 5),
+            ("python3 -m unittest discover", "unittest", b"Ran 4 tests in 0.01s\n\nOK\n", 4),
+            ("npm test", "npm", b"Tests: 3 passed, 3 total\n", 3),
+            ("npm run test", "npm", b"Tests  2 passed (2)\n", 2),
+            ("cargo test", "cargo", b"test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out\n", 2),
+            ("go test ./...", "go", b'{"Action":"pass","Package":"demo","Test":"TestOne"}\n', 1),
+        ]
+        for command, kind, output, count in examples:
+            with self.subTest(command=command):
+                self.assertEqual(test_command(command)[0], kind)
+                self.assertEqual(test_total(kind, output), count)
+        self.assertIn("-json", test_command("go test ./...")[1])
+        self.assertIsNone(test_command("pytest | tee results"))
+        self.assertIsNone(test_total("pytest", b"2 passed, 1 skipped in 0.1s"))
+        self.assertIsNone(test_total("npm", b"Test Suites: 2 passed, 2 total"))
+        self.assertEqual(file_command("There are 4 files:", ["find src -type f | wc -l"]), "find src -type f | wc -l")
+        self.assertIsNone(file_command("There are 4 files.", ["find ../src -type f | wc -l"]))
+
+    def test_version_claims_against_configured_support(self):
+        workflows = self.repo / ".github/workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("jobs:\n  test:\n    strategy:\n      matrix:\n        python-version: ['3.9', '3.12']\n", encoding="utf-8")
+        (self.repo / "pyproject.toml").write_text('[project]\nrequires-python = ">=3.9"\n', encoding="utf-8")
+        (self.repo / "package.json").write_text(json.dumps({"engines": {"node": ">=18 <23"}}), encoding="utf-8")
+        self.create("# Example\n\nSupports Python 3.9 and 3.12.\nSupports Python 3.9+.\n"
+                    "Supports Node.js 20.\nSupports Node.js 16.\nSupports Rust 1.82.\n"
+                    "\n## Quickstart\n```sh\nprintf ok\n```\n")
+        report = verify(self.repo, execute=True)
+        self.assertEqual([r["status"] for r in report["claims"]],
+                         ["verified", "verified", "verified", "wrong", "cannot check automatically"])
+        self.assertEqual(report["status"], "review")
+        self.assertEqual(report["claims"][0]["method"], "configuration consistency only")
+        (self.repo / "pyproject.toml").unlink()
+        commit(self.repo)
+        self.assertEqual(verify(self.repo)["claims"][0]["status"], "verified")
+        self.assertEqual(verify(self.repo)["claims"][1]["status"], "cannot check automatically")
+
+    def test_proof_quotes_are_trimmed_and_redacted_and_locations_deduped(self):
+        value = self.token()
+        self.create("# Example\n\nThere are 9 widgets. " + value + " " + "a" * 200 + "\n"
+                    "There are 8 widgets. [Broken](missing.md) [Also broken](other.md)\n"
+                    "\n## Quickstart\n```sh\nprintf ok\n```\n")
+        report = verify(self.repo, execute=True)
+        self.assertNotIn(value, json.dumps(report))
+        self.assertIn("...", report["claims"][0]["claim"])
+        row = next(f for f in report["findings"] if f.get("line") == 4)
+        self.assertEqual(set(finding_kinds(row)), {"broken-link", "unverified-claim"})
+        self.assertEqual(row["severity"], "blocking")
+
 
     def test_dirty_tree_and_stale_evidence(self):
         self.create()
@@ -283,6 +388,35 @@ class LaunchTests(RepoTest):
                          "readme-proof:wrong-claim", "readme-proof:quickstart-failed"} <= rules(report))
         self.assertGreater(report["scores"]["blocking"], 0)
         self.assertIn("remote-metadata", rules(report))
+        output = markdown(report)
+        lines = output.splitlines()
+        self.assertEqual(lines[0].strip(), "**Not ready**")
+        self.assertEqual(lines[1].strip(), "Blocking: " + str(report["scores"]["blocking"]))
+        self.assertIn("Rotate/revoke", lines[2])
+        self.assertLess(output.index("| blocking |"), output.index("| should fix |"))
+        self.assertLess(output.index("| should fix |"), output.index("| nice to have |"))
+        self.assertIn("## Details", output)
+        self.assertIn("Scores: pass:", output)
+        self.assertIn("Coverage: leak-scan:", output)
+        self.assertNotIn('{"blocking"', output)
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(lines[1].strip(), readme)
+        self.assertIn(lines[2], readme)
+        self.assertIn('Line 5: "There are 9 widgets." — Contract failed; observed 2', output)
+        self.assertIn('Line 5: "There are 9 widgets." — Contract failed; observed 2', readme)
+
+    def test_demo_tape_is_relative_and_fixture_is_runnable(self):
+        tape = (ROOT / "docs/demo.tape").read_text(encoding="utf-8")
+        self.assertIn("Output docs/demo.gif", tape)
+        self.assertIn("mktemp -d /tmp/launchproof-demo.", tape)
+        self.assertIn("examples/run_fixture.py --fixture-dir fixture", tape)
+        self.assertIn("launch_check.py fixture --run --no-report", tape)
+        path = self.base / "retained-fixture"
+        code, stdout, _ = run([sys.executable, "-B", str(ROOT / "examples/run_fixture.py"), "--fixture-dir", str(path)])
+        self.assertEqual(code, 0)
+        self.assertIn(b"Caught: wrong claim", stdout)
+        self.assertTrue((path / ".git").is_dir())
+
 
     def test_drafts_use_only_current_claims(self):
         self.create()

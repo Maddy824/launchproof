@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 
-from .common import LIMIT, env_for, finish, git, head, issue, parser, readme, result, run, safe_path, tool
+from .common import LIMIT, dedupe_findings, env_for, finding_kinds, finish, git, head, issue, parser, readme, result, run, safe_path, tool
 from .leaks import scan
 from .media import CARD_LIMIT, GIF_LIMIT, gif_info, png_info
 from .proof import parse, verify
@@ -88,16 +88,22 @@ def check(repo, execute=False, timeout=45, remote=False):
             rows = []
         green = bool(rows) and all(r.get("headSha") == revision and r.get("status") == "completed" and r.get("conclusion") == "success" for r in rows)
         add(green, "remote-ci", "should fix", "Successful CI at this revision not confirmed", "Inspect required runs for the exact release commit.")
+    coverage = {}
     for audit in (scan(repo), verify(repo, execute, timeout)):
+        coverage[audit["tool"]] = audit.get("coverage", "Not available")
         if not audit["findings"]:
             checks["pass"] += 1
         for finding in audit["findings"]:
             copied = dict(finding)
             copied["rule"] = audit["tool"] + ":" + copied["rule"]
+            copied["kinds"] = [audit["tool"] + ":" + k for k in finding_kinds(finding)]
             findings.append(copied)
-            checks[copied["severity"]] += 1
+    findings = dedupe_findings(findings)
+    for severity in ("blocking", "should fix", "nice to have"):
+        checks[severity] = sum(f["severity"] == severity for f in findings)
     return result("launch-check", findings, scores=checks, revision=revision,
-                  coverage="Local checks and optional read-only remote metadata; counts are findings, not a probability of launch success.",
+                  coverage={**coverage, "remote metadata requested": remote,
+                            "scope": "Counts are findings, not a probability of launch success."},
                   next_steps=["Rotate or revoke credential findings first.", "Fix blockers, commit the candidate, and rerun in a clean clone.",
                               "Review visual artifacts and remote repository settings; confirm CI and release.",
                               "Verify current venue rules and draft only from the current proof. Publish manually."])

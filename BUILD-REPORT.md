@@ -1,38 +1,27 @@
 # Build report
 
-## Design review and decisions
+## Second pass
 
-- Treat readiness as a gate, not a percentage that can hide blockers. A clean scan is not a guarantee; explicitly report incomplete coverage, shallow history, missing tools and unverified remote state.
-- Replace guessed prose-to-test mappings with explicit executable claim contracts plus a review queue for unsupported claims. Execute trusted quickstarts in a fresh local clone, with a stripped environment, bounded time and redacted evidence. A clone is not a security sandbox.
-- Catch failures beyond the original checklist: stale evidence, dirty release inputs, missing local link targets and anchors, missing release version, unsafe demo output paths and missing CI evidence.
-- Scan reachable history, index and working files; recognize decoded recording text and image metadata. Allowlist exact findings, not whole files; never display matched secrets. Bound large-object reads and mark omissions.
-- Do not infer performance, compatibility, social preview upload, CI success or forum compliance from local files. Remote checks must be explicit; unknown stays unknown.
-- Prefer reproducible terminal recordings and two local card layouts over many rendering modes. Check actual artifacts; do not substitute mock media if a renderer is unavailable.
-- Cut speculative posting-time advice and automatic venue compliance claims. Keep source links and conservative draft shapes; rule dates remain unknown until a person checks them. Draft only from current verified evidence.
-- Use a synthetic fixture materialized as a disposable git repository; encode the fake personal path in recording text so the distribution itself contains no literal personal data.
+- Unknown README claims now show a trimmed, redacted quotation and are review items, not blockers. Failed explicit contracts, failed quickstarts and broken local links block proof. Missing execution and clean-snapshot evidence stay unknown.
+- Automatic checks compare simple test counts using recognized pytest, unittest, npm, cargo and go test invocations in a fresh clone. Missing tools, failed runs, conflicting commands or ambiguous summaries remain unknown. Simple language versions are compared against literal CI matrices and supported project declarations; this is configuration evidence, not a compatibility run. File counts require an explicit supported counting command inline or immediately following the claim. Automatic mismatches are review items; exact contracts remain the blocking assertion mechanism.
+- Leak findings combine all detector kinds and fingerprints at the same file/location and collapse repeated matches across working files and history, retaining location counts and exact allowlist behavior. The readiness report uses the grouped findings for its counts.
+- The report opens with a verdict, blocking count and first fix, then severity-grouped findings, details, and plain-text scores and coverage. The README includes the actual fixture verdict and observed wrong claim, anonymized real findings, install and limits.
+- The demo tape creates a neutral temporary directory, runs the fixture demo and then launch-check. It requests relative output at docs/demo.gif and approximately eleven seconds of visible hold time; run from the repository root with `vhs docs/demo.tape`.
 
-## Built and verified
+## Verified
 
-- Six skill folders, shared standard-library Python scripts, local plugin manifests, copy-folder install, synthetic fixture, MIT licence, contribution guide and CI matrix.
-- `./accept.sh` passed in the workspace and in the committed scratch candidate: 23 unit tests; all script help checks; fixture audits; publication policy and frontmatter checks.
-- `python3 examples/run_fixture.py` caught the synthetic credential, encoded home path, wrong claim, broken quickstart and broken link.
-- Self `readme-proof --run` passed: one explicit executable README claim and one quickstart block verified in a fresh local clone. See examples/self-claims.md. There are no numeric marketing claims.
-- Self `leak-scan` passed on the candidate's reachable history and files; the only exceptions are exact synthetic fixture fingerprints.
-- `launch-posts` created local, evidence-bound drafts for Show HN, r/Python and X; review remains required for every venue and public link.
-- Self `launch-check --run` exited 1: 7 passed, 1 blocker (missing demo), 4 should-fix items. The exact report is examples/self-check.md; it identifies the tested revision.
-- The acceptance tests exercise deleted branch history, staged secrets, shallow history, metadata, invalid images, timeouts, dirty/stale proof, missing renderers, copy-folder installation and draft gating.
+- `./accept.sh` passed: 30 unit tests, all script help checks, fixture audits, publication policy and skill frontmatter checks. Local interpreter: Python 3.9.6.
+- Regression tests cover overlap/repeated-location deduplication, per-rule allowlists, quoted/redacted claims, review severity, executed unittest and explicit file counts, representative runner summaries, version declarations/matrices, and report ordering.
+- `python3 examples/run_fixture.py` detects the planted credential, synthetic home path, wrong claim, broken quickstart and broken link. The retained-fixture option supports the demo; launch-check reports seven blockers, five should-fix items and two optional items. The README excerpt is checked against actual output in tests.
+- `vhs validate docs/demo.tape` exited successfully. No recording was rendered or substituted.
+- A local self launch-check on the changed working tree found one blocker (missing demo). Clean-clone verification was necessarily skipped because the candidate is dirty; the existing self reports refer to the earlier committed revision, not this pass.
+- Existing standard-library skills, plugin manifests, MIT licence, configured macOS/Linux CI, local renderers and evidence-bound draft-only behavior remain intact.
 
-## Not done or not verified
+## Limits and handoff
 
-- VHS tape validation succeeded, but an actual replay panicked in randomPort. A local loopback bind/listen probe returned PermissionError (errno 1); the revised recorder detects that and skips cleanly. No asciinema/agg pair was installed. No demo GIF or fake output was added.
-- Chrome's version command succeeded; the actual headless layout process terminated with signal 6 and no output. The card script skipped; no PNG or fabricated preview was added. Full visual review and real renderer success still need verification.
-- gh was installed but neither repository had a remote; remote metadata, social-preview upload, release tag and CI run remain unverified. The CI matrix is configured but not executed here; the local interpreter was Python 3.9.6.
-- No live venue rules or posting windows were checked; last_checked is null rather than an invented date. Plugin installation was not exercised in a specific coding agent.
-- The parser, pattern scan, and file limits are deliberately conservative, not exhaustive semantic verification or raster OCR. Shell proof executes trusted commands, not an isolated sandbox.
-
-## Git handoff
-
-- The workspace rejected creation of the Git index lock (Operation not permitted); its commit count is zero. The files are complete in the working tree.
-- A separate local scratch history uses the configured author with no trailers. Git bundle creation and verification succeeded; the local handoff is /private/tmp/launchproof-handoff.bundle.
-- Both remote lists were empty. No remote queries, push, sign-in, posting, or publication were performed.
-- Shared-memory checkpoint write was rejected because approval is unavailable; this report preserves the handoff locally.
+- Owner to commit the working-tree changes, render and review the GIF, insert the README image, render/review the social card, then rerun self proof and update the self reports against the committed release candidate.
+- Unittest was exercised as a real subprocess; the other test-runner summaries were exercised with representative output, not installed dependency suites. Version parsing intentionally supports only literal matrices and simple constraints. Arbitrary prose, performance and runtime compatibility remain manual.
+- Earlier render attempts were unable to bind a local loopback port for VHS or complete the headless browser layout. Actual GIF duration, size and readability and preview rendering still need verification on the owner's machine.
+- CI matrix, plugin installation, remote settings, social-preview upload, release tag, and current venue rules are not verified here. Shell execution is not isolation, and the scan is not proof of absence of all private data.
+- No Git metadata, index or history was written in the project, and no remote queries, push, sign-in, posting or publication were performed. Tests created only disposable local fixture repositories. Neither of the real field-test repositories was accessed.
+- The shared checkpoint write was unavailable because approval is disabled; this report preserves the handoff.

@@ -32,11 +32,19 @@ The project has sample data.
 
 A command must actually establish the claim, not merely print its wording.
 Do not make speed or compatibility claims based on a single local smoke test.
-For unsupported claims, add a meaningful contract or remove the statement.
+Simple test counts are checked using recognized pytest, unittest, npm, cargo or
+go test commands with --run. Only unambiguous successful summaries are compared.
+Simple version claims are compared with literal CI matrices and supported project
+version declarations; this is configuration evidence, not a compatibility run.
+File counts require an explicit counting command inline or in a directly
+following shell block introduced by the claim.
+Unrecognized, unexecuted or ambiguous claims are review findings. Automatic
+mismatches show the observed value for review; add an exact contract to make
+a claim a blocking assertion.
 Review ordinary prose and URLs manually; the parser is not a semantic fact checker.
 
---run returns nonzero for a wrong claim, broken local target, incomplete
-quickstart or missing executable proof. The JSON evidence binds to the README
+--run returns nonzero for a failed explicit contract, broken local target or
+failed quickstart. Missing proof, including a dirty snapshot, needs review. The JSON evidence binds to the README
 hash and git revision and records observed numeric scalars without leaking
 arbitrary command output. Store it outside the clean working tree and rerun
 after changes. --output writes a Markdown claims report.

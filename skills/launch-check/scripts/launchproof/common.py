@@ -84,32 +84,105 @@ def result(tool, findings, **extra):
                 else "review" if findings else "pass", findings=findings, **extra)
 
 
+SEVERITIES = ("blocking", "should fix", "nice to have")
+
+
+def finding_kinds(item):
+    return item.get("kinds", [item["rule"]])
+
+
+def dedupe_findings(findings):
+    """Merge same source locations; preserve every rule, message and fix."""
+    groups = {}
+    for item in findings:
+        # Leak findings already carry their grouped object/line locations.
+        key = ((item["path"], item["line"]) if "path" in item and "line" in item
+               else (item["rule"], item["message"], tuple(item.get("locations", ()))))
+        if key not in groups:
+            groups[key] = dict(item)
+            continue
+        prior = groups[key]
+        prior["kinds"] = list(dict.fromkeys(finding_kinds(prior) + finding_kinds(item)))
+        if SEVERITIES.index(item["severity"]) < SEVERITIES.index(prior["severity"]):
+            prior["severity"] = item["severity"]
+            prior["rule"] = item["rule"]
+        for field in ("message", "fix"):
+            if item[field] not in prior[field]:
+                prior[field] += "; " + item[field]
+        prior["match_count"] = prior.get("match_count", 1) + 1
+    return list(groups.values())
+
+
+def ordered_findings(findings):
+    def priority(item):
+        kinds = finding_kinds(item)
+        credential = any(k.split(":")[-1] in {"cloud-key", "payment-key", "chat-token", "vcs-token", "private-key", "jwt", "entropy", "env-file"} for k in kinds)
+        privacy = any(k.startswith("leak-scan:") for k in kinds)
+        return SEVERITIES.index(item["severity"]), not credential, not privacy
+    return sorted(findings, key=priority)
+
+
+def cell(value):
+    return str(value).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|").replace("\n", " ")
+
+
+def plain(value):
+    if isinstance(value, dict):
+        return "; ".join(str(k).replace("_", " ") + ": " + plain(v) for k, v in value.items())
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    return str(value)
+
+
 def markdown(data):
-    lines = ["# " + data["tool"], "", "**Status: " + data["status"] + "**", ""]
+    findings = ordered_findings(data["findings"])
+    if data["tool"] == "launch-check":
+        blockers = sum(f["severity"] == "blocking" for f in findings)
+        first = findings[0]["fix"] if findings else "No fixes needed within the checks performed."
+        lines = ["**Not ready**  " if blockers else "**Ready (no observed blockers)**  ",
+                 "Blocking: " + str(blockers) + "  ", "First fix: " + first, "",
+                 "| Severity | Count | Finding | Kinds |", "| --- | ---: | --- | --- |"]
+        for severity in SEVERITIES:
+            rows = [f for f in findings if f["severity"] == severity]
+            if rows:
+                for i, item in enumerate(rows):
+                    lines.append("| " + severity + " | " + (str(len(rows)) if i == 0 else "") + " | " + cell(item["message"]) + " | " + cell(", ".join(finding_kinds(item))) + " |")
+            else:
+                lines.append("| " + severity + " | 0 | — | — |")
+        lines.extend(["", "## Details", ""])
+    else:
+        lines = ["# " + data["tool"], "", "**Status: " + data["status"] + "**", ""]
     if data.get("revision"):
         lines.extend(["Checked revision: `" + data["revision"] + "`", ""])
-    for item in data["findings"]:
-        lines.append("- **" + item["severity"] + " / " + item["rule"] + "**: " +
-                     item["message"] + " — " + item["fix"])
-    if not data["findings"]:
+    for item in findings:
+        lines.append("- **" + item["severity"] + " / " + ", ".join(finding_kinds(item)) + "**: " +
+                     cell(item["message"]) + " — " + item["fix"])
+        if item.get("matches"):
+            for match in item["matches"]:
+                lines.append("  - " + match["rule"] + " fingerprint: `" + match["fingerprint"] + "`")
+        if item.get("locations"):
+            lines.append("  - Locations (" + str(item["location_count"]) + "): " + "; ".join(item["locations"]))
+    if not findings:
         lines.append("No findings within the checks performed.")
-    for key in ("coverage", "next_steps", "claims", "steps", "artifacts", "scores"):
+    for key in ("scores", "coverage", "claims", "steps", "artifacts", "next_steps"):
         if key in data:
-            lines.extend(["", "## " + key.replace("_", " ").title(), ""])
             value = data[key]
+            if key in {"scores", "coverage"}:
+                lines.extend(["", key.title() + ": " + plain(value)])
+                continue
+            lines.extend(["", "## " + key.replace("_", " ").title(), ""])
             if key == "claims":
-                lines.extend(["| README line | Status | Observed | Exit |",
-                              "| --- | --- | --- | --- |"])
-                lines.extend("| {line} | {status} | {observed} | {exit} |".format(
-                    **{"observed": "—", "exit": "—", **row}) for row in value)
+                lines.extend(["| README line | Claim | Status | Observed | Method | Exit |",
+                              "| --- | --- | --- | --- | --- | --- |"])
+                for row in value:
+                    lines.append("| " + " | ".join(cell(row.get(k, "—")) for k in ("line", "claim", "status", "observed", "method", "exit")) + " |")
             elif key == "steps":
                 lines.extend(["| README line | Status |", "| --- | --- |"])
                 lines.extend("| {line} | {status} |".format(**row) for row in value)
             elif isinstance(value, list):
-                for row in value:
-                    lines.append("- " + (row if isinstance(row, str) else json.dumps(row, ensure_ascii=True, sort_keys=True)))
+                lines.extend("- " + plain(row) for row in value)
             else:
-                lines.append(json.dumps(value, ensure_ascii=True, sort_keys=True))
+                lines.append(plain(value))
     return "\n".join(lines) + "\n"
 
 

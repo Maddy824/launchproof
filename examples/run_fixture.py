@@ -10,7 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/launch-check/scripts"))
 from launchproof.check import check
-from launchproof.common import git
+from launchproof.common import finding_kinds, git
 
 
 def materialize(target, source=None):
@@ -26,16 +26,22 @@ def materialize(target, source=None):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--json", action="store_true")
+    p.add_argument("--fixture-dir", type=Path, help="create and retain the fixture in a new directory")
     args = p.parse_args()
     try:
-        with tempfile.TemporaryDirectory(prefix="launchproof-fixture-") as tmp:
-            repo = Path(tmp) / "fixture"
+        if args.fixture_dir:
+            repo = args.fixture_dir.resolve()
             materialize(repo)
             report = check(repo, execute=True)
+        else:
+            with tempfile.TemporaryDirectory(prefix="launchproof-fixture-") as tmp:
+                repo = Path(tmp) / "fixture"
+                materialize(repo)
+                report = check(repo, execute=True)
     except (OSError, RuntimeError):
         print(json.dumps({"status": "error"}) if args.json else "Fixture setup failed.")
         return 1
-    rules = {f["rule"] for f in report["findings"]}
+    rules = {k for f in report["findings"] for k in finding_kinds(f)}
     expected = {
         "leak-scan:vcs-token": "synthetic credential",
         "leak-scan:home-path": "synthetic home path",

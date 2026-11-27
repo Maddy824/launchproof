@@ -15,7 +15,9 @@ python3 skills/launch-check/scripts/launch_check.py . --run
 Use the installed folder's script path when auditing another repository.
 The command runs local leak and README audits and writes LAUNCH-REPORT.md.
 Use --json for structured findings, --output for a report elsewhere, or
---no-report for an audit without a report file. Exit 1 means a blocker.
+--no-report for an audit without a report file. Exit 1 means a blocker. The report starts with the verdict, blocker count and
+first fix, followed by findings grouped by severity. Unknown README claims
+and automatic mismatches need review; they do not count as blockers.
 
 Review the README commands first. --run executes them in a fresh local clone,
 not a security sandbox. Without it the static checks run but proof is incomplete.

@@ -11,7 +11,9 @@ python3 skills/leak-scan/scripts/leak_scan.py . --json
 
 The audit looks at reachable commits across refs and HEAD, the index and
 working files, including nonignored untracked files. It reports fingerprints
-and locations, not matched values. Treat pattern matches as suspects, not
+and locations, not matched values. Overlapping detectors on a line are grouped,
+with all matched kinds and fingerprints retained; identical findings across
+objects and repeated lines show a location count. Treat pattern matches as suspects, not
 proof of an active credential. A shallow or unreadable history blocks the gate.
 
 If an actual credential has escaped, **rotate or revoke it first**. After
@@ -22,7 +24,7 @@ history rewrite.
 
 For deliberately synthetic matches, add an exact exception to
 .launchproof-allowlist.json, containing a JSON array of path, rule, sha256 and
-reason objects. Copy the complete fingerprint reported for the match; review
+reason objects. Copy the complete fingerprint and its rule reported for the match; review
 each exception. Do not allowlist entire directories or old real credentials.
 
 Scan recordings before publishing. The scanner inspects text in tapes,
