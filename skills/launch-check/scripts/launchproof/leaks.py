@@ -163,7 +163,7 @@ def inflate(data):
 
 def scan(repo, max_bytes=LIMIT):
     repo = repo.resolve()
-    findings, seen, scanned = [], set(), set()
+    findings, seen, scanned = [], {}, set()
     allow = set()
     try:
         allow_path = repo / ALLOW_NAME
@@ -183,15 +183,28 @@ def scan(repo, max_bytes=LIMIT):
         key = (name, rule, fingerprint)
         if key in allow:
             return
-        dedup = key + (origin,)
-        if dedup in seen:
+        if key in seen:
+            prior = seen[key]
+            if origin not in prior["origins"]:
+                prior["origins"].append(origin)
+                prior["message"] = prior["path"] + " (" + prior["origins"][0] + "; " + str(len(prior["origins"]) - 1) + " more locations)"
             return
-        seen.add(dedup)
         shown = name if not any(p.search(name) for p in PATTERNS.values()) else "[redacted path]"
+        shown = "".join(c if c.isprintable() else "?" for c in shown)
         fix = ("Rotate/revoke the credential first; remove it from current files and all affected history."
                if rule in SECRET_RULES else "Remove personal data or document an exact reviewed exception.")
-        findings.append(issue(rule, severity, shown + " (" + origin + ")", fix,
-                              path=shown, fingerprint=fingerprint))
+        if rule == "unscanned-file":
+            fix = "Audit the actual bytes separately, including submodules; do not publish with incomplete coverage."
+        elif rule == "lfs-pointer":
+            fix = "Audit the actual large-file object and verify that a fresh release checkout can obtain it."
+        elif rule == "env-file":
+            fix = "Review values, rotate any exposed credentials, and use a sanitized example instead."
+        elif rule == "metadata-unreadable":
+            fix = "Inspect metadata with a trusted image tool or regenerate the image safely."
+        finding = issue(rule, severity, shown + " (" + origin + ")", fix,
+                        path=shown, fingerprint=fingerprint, origins=[origin])
+        seen[key] = finding
+        findings.append(finding)
 
     def text_scan(name, text, origin):
         for rule, pattern in PATTERNS.items():
@@ -215,6 +228,8 @@ def scan(repo, max_bytes=LIMIT):
     def inspect(name, data, origin):
         scanned.add((name, digest(data)))
         text_scan(name, name, origin)
+        if data.startswith(b"version https://git-lfs.github.com/spec/v1\n"):
+            record(name, "lfs-pointer", name, origin)
         base = Path(name).name
         if base == ".env" or (base.startswith(".env.") and base not in
                               (".env.example", ".env.sample", ".env.template")):

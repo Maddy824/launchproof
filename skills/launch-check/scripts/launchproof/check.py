@@ -58,6 +58,9 @@ def check(repo, execute=False, timeout=45, remote=False):
     add(False, "social-preview-upload", "should fix", "Remote social preview is not verified", "Inspect repository Settings > General > Social preview after upload.")
     workflows = list((repo / ".github/workflows").glob("*.y*ml"))
     add(bool(workflows), "ci-config", "should fix", "No CI workflow found", "Add a workflow that runs the clean-clone quickstart and tests.")
+    if (repo / "package.json").is_file():
+        add(any((repo / name).is_file() for name in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "bun.lockb")),
+            "node-lockfile", "should fix", "No package-manager lockfile found", "Commit the lockfile used by CI and test a clean dependency install.")
     revision = head(repo)
     tags = git(repo, "tag", "--points-at", "HEAD")[1].decode().splitlines() if revision else []
     add(any(re.fullmatch(r"v?\d+\.\d+\.\d+(?:[-+].+)?", tag) for tag in tags), "release-tag", "should fix", "No version tag at the checked revision", "Cut and test a local version tag before release.")

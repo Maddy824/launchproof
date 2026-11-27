@@ -249,5 +249,9 @@ def main():
         p.error("timeout must be positive")
     data = verify(a.repo, a.run, a.timeout, a.check_web)
     if a.evidence:
-        a.evidence.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        try:
+            a.evidence.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            data["status"] = "blocked"
+            data["findings"].append(issue("evidence-write", "blocking", "Evidence could not be saved", "Choose a writable evidence path."))
     return finish(a, data, a.output)

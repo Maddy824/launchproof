@@ -263,6 +263,15 @@ class MediaTests(RepoTest):
         self.assertTrue(report["skipped"])
         self.assertFalse((self.repo / "card.png").exists())
 
+    def test_denied_loopback_skips_vhs_without_rendering(self):
+        self.create()
+        installed = {"vhs": "/local/vhs", "ttyd": "/local/ttyd", "ffmpeg": "/local/ffmpeg"}
+        with patch("launchproof.media.tool", side_effect=installed.get), patch("launchproof.media.browser", return_value="/local/chrome"), patch("launchproof.media.loopback_available", return_value=False):
+            report = demo(self.repo, "demo.gif", "demo.tape", True, 10)
+        self.assertTrue(report["skipped"])
+        self.assertIn("loopback-unavailable", rules(report))
+        self.assertFalse((self.repo / "demo.gif").exists())
+
 
 class LaunchTests(RepoTest):
     def test_fixture_aggregates_failures(self):

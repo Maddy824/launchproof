@@ -2,6 +2,7 @@
 import html
 from pathlib import Path
 import shlex
+import socket
 import struct
 import tempfile
 
@@ -147,11 +148,23 @@ def failure_hint(code, output):
     lower = output.lower()
     if code == 124:
         return "timed out"
+    if code < 0:
+        return "terminated by signal " + str(-code)
     if any(marker in lower for marker in (b"operation not permitted", b"permission denied", b"sandbox", b"access denied")):
         return "local permission or sandbox restriction"
     if code == 127 or b"not found" in lower:
         return "missing executable or dependency"
     return "exit " + str(code)
+
+
+def loopback_available():
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+        return True
+    except OSError:
+        return False
 
 
 def audit_artifact(directory):
@@ -169,11 +182,18 @@ def demo(repo, output, tape, execute, timeout):
         return result("demo-recording", [issue("output-path", "blocking", "Unsafe output path or incorrect extension", "Choose relative .gif and .tape paths within the repository.")])
     if not execute:
         return result("demo-recording", [issue("execution-required", "blocking", "Trusted quickstart not authorized", "Review commands and rerun with --run.")])
+    privacy = scan(repo)
+    if privacy["status"] == "blocked":
+        return result("demo-recording", [issue("unverified-privacy", "blocking", "Repository privacy audit has blockers", "Resolve leak-scan findings before recording.")])
     proof = verify(repo, True, timeout)
     if proof["status"] == "blocked":
         return result("demo-recording", [issue("unverified-quickstart", "blocking", "README proof failed", "Fix README proof before recording.")], coverage={"proof_findings": len(proof["findings"])})
     vhs, asciinema, agg = tool("vhs"), tool("asciinema"), tool("agg")
     local_vhs = vhs and tool("ttyd") and tool("ffmpeg") and browser()
+    if local_vhs and not loopback_available():
+        local_vhs = None
+        if not (asciinema and agg):
+            return skip("demo-recording", "loopback-unavailable", "Local loopback listener is denied; VHS cannot start its terminal server", "Use an available local renderer or an environment that permits loopback.")
     if not local_vhs and not (asciinema and agg):
         return skip("demo-recording", "renderer-unavailable", "Local VHS dependencies or an asciinema/agg pair are unavailable", "Install a local recorder and all dependencies; no downloads are attempted by this script.")
     blocks = selected_blocks(repo)
@@ -320,6 +340,8 @@ document.body.dataset.safe = ok ? "yes" : "no";
 def social(repo, output, name, pitch, tags, style, timeout):
     repo = repo.resolve()
     try:
+        if not repo.is_dir():
+            raise ValueError
         dest = safe_path(repo, output)
         if dest.suffix != ".png" or not name.strip() or not pitch.strip() or len(name) > 45 or len(pitch) > 125 or len(tags) > 4 or any(len(t) > 22 for t in tags):
             raise ValueError
