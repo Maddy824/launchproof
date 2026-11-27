@@ -1,0 +1,14 @@
+[
+  {
+    "path": "examples/fixture-app/fixture-settings.txt",
+    "rule": "vcs-token",
+    "sha256": "83feddae9777c86d145fd9acf62db24ff3c80842645d192448ac3dd1e626baef",
+    "reason": "Synthetic test token, never issued."
+  },
+  {
+    "path": "examples/fixture-app/demo.tape",
+    "rule": "home-path",
+    "sha256": "2ec469aec5fcd5b70cdd467062009275c9bd758f8909bce132d24373a16de39a",
+    "reason": "Synthetic fixture, not a real personal path."
+  }
+]

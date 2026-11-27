@@ -1,0 +1,2 @@
+Synthetic test credential, not issued by any provider:
+token = ghp_FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
