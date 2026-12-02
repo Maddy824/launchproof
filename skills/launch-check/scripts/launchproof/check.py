@@ -8,7 +8,7 @@ from .common import LIMIT, dedupe_findings, env_for, finding_kinds, finish, git,
 from .leaks import scan
 from .media import CARD_LIMIT, GIF_LIMIT, gif_info, png_info
 from .proof import parse, verify
-from .reviews import same_file
+from .reviews import outputs_conflict
 
 
 def check(repo, execute=False, timeout=45, remote=False, reviews=None):
@@ -124,6 +124,9 @@ def main():
     if a.timeout < 1:
         p.error("timeout must be positive")
     report = None if a.no_report else a.output or a.repo / "LAUNCH-REPORT.md"
-    if a.reviews and report and same_file(report, a.reviews):
-        p.error("report path must differ from the reviews file")
-    return finish(a, check(a.repo, a.run, a.timeout, a.remote, a.reviews), report)
+    if outputs_conflict(a.repo, a.reviews, (report,)):
+        p.error("report path must differ from reviews and attachments")
+    data = check(a.repo, a.run, a.timeout, a.remote, a.reviews)
+    if outputs_conflict(a.repo, a.reviews, (report,)):
+        p.error("report path must differ from reviews and attachments")
+    return finish(a, data, report)

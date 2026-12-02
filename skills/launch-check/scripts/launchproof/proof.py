@@ -22,6 +22,10 @@ MEASURE = re.compile(r"\b(?:sub-second|(?:under|less than) (?:a|one) second|(?:r
 LINK = re.compile(r"!?\[[^\]\n]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)|(?:src|href)=[\"']([^\"']+)[\"']", re.I)
 
 
+def contract_comment(line):
+    return CONTRACT.match(line) or line.lstrip().startswith("<!-- launchproof:")
+
+
 def parse(text):
     """Recognize fenced blocks, Quickstart/Install/Usage sections and explicit claims."""
     prose, blocks, contracts, problems = [], [], [], []
@@ -57,7 +61,7 @@ def parse(text):
                 problems.append(n)
             continue
         if line.lstrip().startswith("<!--"):
-            if line.lstrip().startswith("<!-- launchproof:"):
+            if contract_comment(line):
                 problems.append(n)
             continue
         h = HEADING.match(line)
@@ -406,7 +410,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
 
         def ineligible(line, n):
             return (line.strip() in _WITHHELD or counts[hashes[n - 1]] != 1
-                    or (n < len(lines) and lines[n].lstrip().startswith("<!-- launchproof:")))
+                    or (n < len(lines) and contract_comment(lines[n])))
 
         updated = None
         if approve is not None:
@@ -421,39 +425,39 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                 if prior is not None and not manual.stale_reason(prior, revision, review_tree):
                     raise ValueError
                 record = manual.new_record(path.name, hashes[approve - 1], revision, review_tree, reviewer, note, attachments)
-                if any(manual.same_file(e["path"], review_path) for e in record["evidence"]):
+                if any(manual.same_file(e["path"], p) for e in record["evidence"]
+                       for p in (review_path, manual.lock_path(review_path))):
                     raise ValueError
                 updated = dict(records)
                 updated[path.name, record["claim_sha256"]] = record
             except (OSError, ValueError, RuntimeError):
                 refused()
 
-        decisions = {}
-        for n, (row, line) in eligible.items():
-            record = (updated if updated is not None else records).get((path.name, hashes[n - 1]))
-            if record is None:
-                continue
-            reason = "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree)
-            decisions[n] = (record, reason)
-
         changed = ready and (head(repo) != revision or dirty(repo)
                              or (tree and manual.snapshot_tree(repo, revision, path, content) != tree))
         if updated is not None:
             try:
-                if changed or decisions[approve][1]:
+                if changed or manual.stale_reason(record, revision, review_tree):
                     raise ValueError
                 manual.save(repo, review_path, raw, updated)
                 records = updated
             except (OSError, ValueError, RuntimeError):
                 refused()
-                prior = records.get((path.name, hashes[approve - 1]))
-                if prior is None:
-                    decisions.pop(approve)
-                else:
-                    decisions[approve] = (prior, manual.stale_reason(prior, revision, review_tree))
 
-        for n, (record, reason) in decisions.items():
-            row = eligible[n][0]
+        current = {}
+        if review_path is not None:
+            try:
+                _, _, current = manual.load(repo, reviews)
+            except (OSError, ValueError, RuntimeError):
+                review_findings.append(issue("reviews-file", "blocking", "Reviews file changed or became unsafe",
+                                             "Rerun with a stable, valid reviews file."))
+        for n, (row, line) in eligible.items():
+            key = path.name, hashes[n - 1]
+            record = records.get(key)
+            if record is None:
+                continue
+            reason = ("record changed or removed during verification" if current.get(key) != record else
+                      "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree))
             if changed or reason:
                 row.update(state="stale", review_reason="source changed during verification" if changed else reason)
             elif not ready:
@@ -473,7 +477,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
     claims.sort(key=lambda row: row["line"])
     for row in claims:
         row.setdefault("state", {"verified": "automatically proven", "wrong": "failed"}.get(row["status"], "unverified"))
-    obsolete, stale = obsolete_reviews(records, path.name, counts)
+    obsolete, stale = obsolete_reviews(records, path.name, {hashes[row["line"] - 1] for row in claims})
     claims.extend(obsolete)
     findings.extend(review_findings + stale)
     return result("readme-proof", dedupe_findings(findings), claims=claims, steps=steps, revision=revision,
@@ -500,9 +504,11 @@ def main():
         p.error("approval requires --run, --reviews, --reviewer and a note or attachment")
     if a.approve is None and (a.reviewer is not None or a.note is not None or a.attach):
         p.error("reviewer, note and attachments require --approve")
-    if a.reviews and any(pth and manual.same_file(pth, a.reviews) for pth in (a.evidence, a.output)):
-        p.error("report and evidence paths must differ from the reviews file")
+    if manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach):
+        p.error("report and evidence paths must differ from reviews and attachments")
     data = verify(a.repo, a.run, a.timeout, a.check_web, a.reviews, a.approve, a.reviewer, a.note, a.attach)
+    if manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach):
+        p.error("report and evidence paths must differ from reviews and attachments")
     if a.evidence:
         try:
             a.evidence.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")

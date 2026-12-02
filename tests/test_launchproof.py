@@ -1,11 +1,14 @@
 """Regression tests with disposable, synthetic repositories and media bytes."""
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 import json
+import os
 from pathlib import Path
 import shutil
 import struct
 import sys
 import tempfile
+from threading import Event
 import unittest
 from unittest.mock import patch
 import zlib
@@ -20,6 +23,8 @@ from launchproof.leaks import scan
 from launchproof.media import card_html, demo, gif_info, make_tape, png_info, social
 from launchproof.posts import draft
 from launchproof.proof import parse, verify
+from launchproof.reviews import outputs_conflict
+from launchproof import reviews as manual
 from launchproof.reviews import checksum, new_record
 from run_fixture import materialize
 
@@ -353,7 +358,7 @@ class ReviewTests(RepoTest):
         entry = ROOT / "skills/readme-proof/scripts/readme_proof.py"
         code, stdout, _ = run([sys.executable, "-B", str(entry), str(self.repo), "--run", "--json",
                                "--reviews", str(self.reviews), "--approve", str(self.line()),
-                               "--reviewer", "Fixture " + self.token(), "--note", "Private observation",
+                               "--reviewer", "Fixture reviewer", "--note", "Private observation",
                                "--attach", str(self.attachment)])
         self.assertEqual(code, 0)
         self.assertEqual(self.state(json.loads(stdout)), "manually verified")
@@ -373,7 +378,7 @@ class ReviewTests(RepoTest):
         self.assertNotIn("unverified-claim", rules(report))
         for output in (markdown(report), json.dumps(report)):
             self.assertIn("manually verified", output)
-            self.assertIn("Fixture [redacted]", output)
+            self.assertIn("Fixture reviewer", output)
             self.assertIn(row["reviewed_at"], output)
             for private in (self.token(), "Private observation", str(self.attachment)):
                 self.assertNotIn(private, output)
@@ -563,6 +568,141 @@ class ReviewTests(RepoTest):
         self.assertIn("review-refused", rules(self.approve(note="Checked")))
         self.assertFalse(self.reviews.exists())
 
+    def test_concurrent_saves_cannot_lose_records(self):
+        self.prepare()
+        replacing, release, reread = Event(), Event(), Event()
+
+        def replace(source, target):
+            if not replacing.is_set():
+                replacing.set()
+                if not release.wait(10):
+                    raise RuntimeError("Timed out waiting for concurrent writer")
+            return os_replace(source, target)
+
+        def read(path):
+            try:
+                return regular_bytes(path)
+            finally:
+                if replacing.is_set():
+                    reread.set()
+
+        os_replace, regular_bytes = os.replace, manual.regular_bytes
+        revision = git(self.repo, "rev-parse", "HEAD")[1].decode().strip()
+        tree = git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip()
+
+        def save(claim):
+            row = new_record("README.md", digest(claim.encode()), revision, tree, "Fixture", "Checked", [])
+            try:
+                manual.save(self.repo.resolve(), self.reviews.resolve(), None, {(row["readme"], row["claim_sha256"]): row})
+                return True
+            except ValueError:
+                return False
+
+        with patch.object(manual.os, "replace", side_effect=replace), patch.object(manual, "regular_bytes", side_effect=read):
+            with ThreadPoolExecutor(2) as pool:
+                first = pool.submit(save, self.claim)
+                try:
+                    self.assertTrue(replacing.wait(10))
+                    second = pool.submit(save, "Works in 8 environments.")
+                    reread.wait(1)
+                finally:
+                    release.set()
+                self.assertTrue(first.result(timeout=10))
+                self.assertFalse(second.result(timeout=10))
+        self.assertEqual(self.record()["claim_sha256"], digest(self.claim.encode()))
+
+    def test_outputs_cannot_overwrite_attached_or_recorded_evidence(self):
+        self.prepare()
+        proof = ROOT / "skills/readme-proof/scripts/readme_proof.py"
+        gate = ROOT / "skills/launch-check/scripts/launch_check.py"
+        base = [str(self.repo), "--run", "--json", "--reviews", str(self.reviews)]
+        approve = ["--approve", str(self.line()), "--reviewer", "Fixture", "--attach", str(self.attachment)]
+        alias = self.base / "alias.txt"
+        os.link(self.attachment, alias)
+        original = self.attachment.read_bytes()
+        for option in ("--output", "--evidence"):
+            for output in (self.attachment, alias):
+                with self.subTest(option=option, output=output.name):
+                    code, _, _ = run([sys.executable, "-B", str(proof), *base, *approve, option, str(output)])
+                    self.assertEqual(code, 2)
+                    self.assertFalse(self.reviews.exists())
+                    self.assertEqual(self.attachment.read_bytes(), original)
+        self.assertEqual(self.state(self.approve(attachments=[self.attachment])), "manually verified")
+        for script, option in ((proof, "--output"), (proof, "--evidence"), (gate, "--output")):
+            code, _, _ = run([sys.executable, "-B", str(script), *base, option, str(alias)])
+            self.assertEqual(code, 2)
+            self.assertEqual(self.attachment.read_bytes(), original)
+        self.assertEqual(self.state(self.audit()), "manually verified")
+
+    def test_hidden_changes_to_other_tracked_files_refused(self):
+        config = self.repo / "settings.txt"
+        config.write_text("original")
+        self.prepare()
+        for flag in ("assume-unchanged", "skip-worktree"):
+            with self.subTest(flag=flag):
+                self.assertEqual(git(self.repo, "update-index", "--" + flag, config.name)[0], 0)
+                config.write_text("modified")
+                self.assertIn("review-refused", rules(self.approve(note="Checked")))
+                self.assertFalse(self.reviews.exists())
+                config.write_text("original")
+                self.assertEqual(git(self.repo, "update-index", "--no-" + flag, config.name)[0], 0)
+
+    def test_removed_or_changed_review_during_execution_is_not_applied(self):
+        self.prepare()
+        self.approve(note="Checked")
+        original = self.reviews.read_bytes()
+        row = dict(self.record(), note="New observation")
+        row["record_sha256"] = checksum(row)
+        for replacement in ([], [row]):
+            with self.subTest(replacement=bool(replacement)):
+                self.reviews.write_bytes(original)
+
+                def revoke(*args, **kwargs):
+                    self.reviews.write_text(json.dumps({"version": 1, "reviews": replacement}))
+                    return run(*args, **kwargs)
+
+                with patch("launchproof.proof.run", side_effect=revoke):
+                    report = self.audit()
+                self.assertEqual(self.state(report), "stale")
+                self.assertIn("unverified-claim", rules(report))
+
+    def test_invalid_reviewer_names_refused_even_in_existing_records(self):
+        self.prepare()
+        self.approve(note="Checked")
+        original = self.record()
+        self.reviews.unlink()
+        invalid = ("Fixture\nreviewer", "Fixture\x00", "x" * 81, self.token(),
+                   "-----BEGIN " + "PRIVATE KEY-----\nSynthetic body\n-----END " + "PRIVATE KEY-----")
+        for name in invalid:
+            with self.subTest(name_length=len(name)):
+                report = self.audit(approve=self.line(), reviewer=name, note="Checked")
+                self.assertIn("review-refused", rules(report))
+                self.assertFalse(self.reviews.exists())
+                row = dict(original, reviewer=name)
+                row["record_sha256"] = checksum(row)
+                self.reviews.write_text(json.dumps({"version": 1, "reviews": [row]}))
+                report = self.audit()
+                self.assertEqual(self.state(report), "stale")
+                self.assertNotIn("reviewer", report["claims"][1])
+                self.reviews.unlink()
+
+    def test_malformed_contract_with_optional_whitespace_refuses_review(self):
+        contract = json.dumps({"claim": "Different claim", "command": "printf 2", "expect": "2"})
+        for space in ("", " ", "\t"):
+            with self.subTest(space=space):
+                self.prepare(self.claim + "\n<!--" + space + "launchproof: " + contract + " -->")
+                report = self.approve(note="Checked")
+                self.assertTrue({"claim-contract", "review-refused"} <= rules(report))
+                self.assertFalse(self.reviews.exists())
+
+    def test_reviewed_claim_moved_into_fence_is_obsolete(self):
+        self.prepare()
+        self.approve(note="Checked")
+        self.prepare("```text\n" + self.claim + "\n```")
+        report = self.audit()
+        self.assertEqual(report["claims"][-1]["state"], "stale")
+        self.assertIn("stale-review", rules(report))
+
     def test_unsafe_paths_and_ineligible_claims(self):
         self.prepare()
         inside = self.repo / "reviews.json"
@@ -622,6 +762,17 @@ class ReviewTests(RepoTest):
         self.assertEqual(self.state(report, claim), "manually verified")
         self.assertEqual(report["status"], "blocked")
         self.assertTrue({"leak-scan:vcs-token", "readme-proof:broken-link", "readme-proof:quickstart-failed"} <= rules(report))
+
+
+class CorruptReviewsTests(RepoTest):
+    def test_corrupt_reviews_file_is_reported_not_overwritten(self):
+        self.create()
+        bad = self.base / "reviews.json"
+        bad.write_text("not json", encoding="utf-8")
+        self.assertFalse(outputs_conflict(self.repo, bad, (self.base / "claims.md",)))
+        self.assertTrue(outputs_conflict(self.repo, bad, (bad,)))
+        self.assertIn("reviews-file", rules(verify(self.repo, reviews=bad)))
+        self.assertEqual(bad.read_text(encoding="utf-8"), "not json")
 
 
 class MediaTests(RepoTest):
