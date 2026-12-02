@@ -8,9 +8,10 @@ from .common import LIMIT, dedupe_findings, env_for, finding_kinds, finish, git,
 from .leaks import scan
 from .media import CARD_LIMIT, GIF_LIMIT, gif_info, png_info
 from .proof import parse, verify
+from .reviews import same_file
 
 
-def check(repo, execute=False, timeout=45, remote=False):
+def check(repo, execute=False, timeout=45, remote=False, reviews=None):
     repo = repo.resolve()
     findings = []
     checks = {"pass": 0, "blocking": 0, "should fix": 0, "nice to have": 0}
@@ -89,7 +90,8 @@ def check(repo, execute=False, timeout=45, remote=False):
         green = bool(rows) and all(r.get("headSha") == revision and r.get("status") == "completed" and r.get("conclusion") == "success" for r in rows)
         add(green, "remote-ci", "should fix", "Successful CI at this revision not confirmed", "Inspect required runs for the exact release commit.")
     coverage = {}
-    for audit in (scan(repo), verify(repo, execute, timeout)):
+    leak, proof = scan(repo), verify(repo, execute, timeout, reviews=reviews)
+    for audit in (leak, proof):
         coverage[audit["tool"]] = audit.get("coverage", "Not available")
         if not audit["findings"]:
             checks["pass"] += 1
@@ -102,6 +104,7 @@ def check(repo, execute=False, timeout=45, remote=False):
     for severity in ("blocking", "should fix", "nice to have"):
         checks[severity] = sum(f["severity"] == severity for f in findings)
     return result("launch-check", findings, scores=checks, revision=revision,
+                  **({"claims": proof["claims"]} if reviews is not None else {}),
                   coverage={**coverage, "remote metadata requested": remote,
                             "scope": "Counts are findings, not a probability of launch success."},
                   next_steps=["Rotate or revoke credential findings first.", "Fix blockers, commit the candidate, and rerun in a clean clone.",
@@ -116,8 +119,11 @@ def main():
     p.add_argument("--remote", action="store_true", help="explicitly allow read-only gh metadata and CI queries")
     p.add_argument("--output", type=Path, help="Markdown report (default: LAUNCH-REPORT.md in repo)")
     p.add_argument("--no-report", action="store_true", help="do not write a report file")
+    p.add_argument("--reviews", type=Path, help="manual review records outside the repository")
     a = p.parse_args()
     if a.timeout < 1:
         p.error("timeout must be positive")
     report = None if a.no_report else a.output or a.repo / "LAUNCH-REPORT.md"
-    return finish(a, check(a.repo, a.run, a.timeout, a.remote), report)
+    if a.reviews and report and same_file(report, a.reviews):
+        p.error("report path must differ from the reviews file")
+    return finish(a, check(a.repo, a.run, a.timeout, a.remote, a.reviews), report)

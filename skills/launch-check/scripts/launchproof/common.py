@@ -172,10 +172,10 @@ def markdown(data):
                 continue
             lines.extend(["", "## " + key.replace("_", " ").title(), ""])
             if key == "claims":
-                lines.extend(["| README line | Claim | Status | Observed | Method | Exit |",
-                              "| --- | --- | --- | --- | --- | --- |"])
+                lines.extend(["| README line | Claim | Status | Observed | Method | Exit | State | Reviewer | Reviewed at | Review reason |",
+                              "| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |"])
                 for row in value:
-                    lines.append("| " + " | ".join(cell(row.get(k, "—")) for k in ("line", "claim", "status", "observed", "method", "exit")) + " |")
+                    lines.append("| " + " | ".join(cell(row.get(k, "—")) for k in ("line", "claim", "status", "observed", "method", "exit", "state", "reviewer", "reviewed_at", "review_reason")) + " |")
             elif key == "steps":
                 lines.extend(["| README line | Status |", "| --- | --- |"])
                 lines.extend("| {line} | {status} |".format(**row) for row in value)

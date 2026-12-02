@@ -48,3 +48,28 @@ failed quickstart. Missing proof, including a dirty snapshot, needs review. The 
 hash and git revision and records observed numeric scalars without leaking
 arbitrary command output. Store it outside the clean working tree and rerun
 after changes. --output writes a Markdown claims report.
+
+For unsupported claims, use --reviews FILE with a private JSON file outside
+the repository. An agent may prepare evidence, but only a person approves;
+an agent never records a review on its own. After checking the claim, the
+person runs:
+
+```sh
+python3 skills/readme-proof/scripts/readme_proof.py . --run --reviews /tmp/reviews.json --approve LINE --reviewer NAME --note 'What was checked'
+```
+
+Replace LINE with the README line number. Supply a note, repeatable --attach
+FILE arguments, or both. Attachments must be regular non-symlink files within
+the proof size limit; their absolute paths and hashes are stored privately.
+The record binds to the raw stripped claim, README name, commit, tree and
+attachment hashes. Only an executed clean snapshot can use a record. A valid
+record remains unverified when execution is skipped or a clone is unavailable.
+A change to the claim, revision, attachment or record makes it stale; duplicate claims
+or ambiguous files cannot be approved. Remove obsolete records deliberately.
+The record checksum detects edits, not authentication; the reviewer name is
+unauthenticated. Keep the file private, backed up and under your control.
+Manual verification never overrides automatic failures, broken links or leak
+findings. An attempted count check that fails or yields unreadable output
+cannot be manually approved. Manually verified claims are excluded from launch drafts.
+Reports show automatic proof, manual verification, unverified, stale and
+failed states; notes and attachment paths are not shown.

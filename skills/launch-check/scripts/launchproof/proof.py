@@ -1,4 +1,5 @@
 """Fresh-clone quickstart and claim verification."""
+from collections import Counter
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ from urllib.request import Request, urlopen
 from .automatic import FILE_COUNT, LANGUAGE, TEST_COUNT, commands, file_command, test_total, version_check
 from .leaks import redact_text
 from .common import LIMIT, clone, dedupe_findings, digest, dirty, env_for, finish, head, issue, parser, readme, result, run, safe_path
+from . import reviews as manual
 
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
@@ -155,6 +157,13 @@ def evidence_value(out):
     return val if re.fullmatch(r"-?\d+(?:\.\d+)?(?:\s?(?:ms|s|MB|KB|GB|%))?", val) else None
 
 
+def command_problem(code):
+    reason = {0: "automatic check output unreadable", 124: "automatic check timed out",
+              125: "automatic check output too large", 127: "automatic check command unavailable"}.get(code)
+    return {"state": "unverified" if reason else "failed",
+            "review_reason": reason or "automatic check failed (exit " + str(code) + ")"}
+
+
 _WITHHELD = set()
 
 
@@ -184,23 +193,56 @@ def claim_quote(line):
     return '"' + (clean[:157] + "..." if len(clean) > 160 else clean) + '"'
 
 
-def verify(repo, execute=False, timeout=45, check_web=False):
+def obsolete_reviews(records, name, hashes):
+    claims, findings = [], []
+    for readme_name, claim_hash in records:
+        if readme_name != name or claim_hash not in hashes:
+            claims.append({"claim": "[previous claim changed or removed: " + claim_hash[:12] + "]",
+                           "claim_sha256": claim_hash, "status": "cannot check automatically",
+                           "state": "stale", "review_reason": "claim or README changed"})
+            findings.append(issue("stale-review", "should fix", "A formerly reviewed claim changed or was removed (" + claim_hash[:12] + ")",
+                                  "Review the current README and retire obsolete records.", claim_sha256=claim_hash))
+    return claims, findings
+
+
+def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
+           approve=None, reviewer=None, note=None, attachments=()):
     repo = repo.resolve()
+    review_path, raw, records = None, None, {}
+    review_findings = []
+    if reviews is not None:
+        try:
+            review_path, raw, records = manual.load(repo, reviews)
+        except (OSError, ValueError, RuntimeError):
+            review_findings.append(issue("reviews-file", "blocking", "Reviews file is unsafe, corrupt or ambiguous",
+                                         "Use an unambiguous reviews file outside the repository."))
+
+    def refused():
+        review_findings.append(issue("review-refused", "blocking", "Manual approval refused",
+                                     "Use an executed clean snapshot, an eligible claim and valid review evidence."))
+
     path = readme(repo)
     if not path:
-        return result("readme-proof", [issue("readme", "should fix", "README missing", "Write a README with a runnable Quickstart.")], claims=[], steps=[])
+        if approve is not None:
+            refused()
+        obsolete, stale = obsolete_reviews(records, None, ())
+        return result("readme-proof", review_findings + stale + [issue("readme", "should fix", "README missing", "Write a README with a runnable Quickstart.")], claims=obsolete, steps=[])
     if path.stat().st_size > LIMIT:
-        return result("readme-proof", [issue("readme", "should fix", "README exceeds the proof read limit", "Shorten the README.")], claims=[], steps=[])
+        if approve is not None:
+            refused()
+        return result("readme-proof", review_findings + [issue("readme", "should fix", "README exceeds the proof read limit", "Shorten the README.")], claims=[], steps=[])
     content = path.read_bytes()
     try:
         text = content.decode("utf-8")
     except UnicodeError:
-        return result("readme-proof", [issue("readme", "should fix", "README is not UTF-8", "Save a UTF-8 README.")], claims=[], steps=[])
+        if approve is not None:
+            refused()
+        return result("readme-proof", review_findings + [issue("readme", "should fix", "README is not UTF-8", "Save a UTF-8 README.")], claims=[], steps=[])
     _WITHHELD.clear()
     _WITHHELD.update(withheld_lines(text))
     prose, blocks, contracts, problems = parse(text)
     findings = link_checks(repo, path, prose, check_web)
-    claims, steps, pending = [], [], []
+    claims, steps, pending, automatic = [], [], [], []
     def claim_finding(rule, severity, n, line, message, fix):
         findings.append(issue(rule, severity, "Line " + str(n) + ": " + claim_quote(line) + " — " + message,
                               fix, path=path.name, line=n))
@@ -217,15 +259,21 @@ def verify(repo, execute=False, timeout=45, check_web=False):
         if n not in covered and (NUMBER.search(cleaned) or MEASURE.search(cleaned) or LANGUAGE.search(cleaned) or re.search(r"`(?:pip |npm |pnpm |uv |python[3]? |git |cargo |go |make |docker |curl |wget |bash |sh |\./)", cleaned)):
             pending.append((n, line, cleaned))
 
-    def auto_row(n, line, status, method, observed=None):
+    def auto_row(n, line, status, method, observed=None, problem=None):
         row = {"line": n, "claim": claim_quote(line), "status": status, "method": method}
         if observed is not None:
             row["observed"] = str(observed)
+        if problem is not None:
+            row.update(problem)
         claims.append(row)
+        automatic.append((row, n, line))
+
+    def auto_finding(row, n, line):
+        status, method = row["status"], row["method"]
         if status == "wrong":
-            claim_finding("automatic-claim-mismatch", "should fix", n, line, method + ": " + str(observed),
+            claim_finding("automatic-claim-mismatch", "should fix", n, line, method + ": " + row["observed"],
                           "Review the observed evidence and correct the statement or add an exact contract.")
-        elif status != "verified":
+        elif status != "verified" and row.get("state") != "manually verified":
             claim_finding("unverified-claim", "should fix", n, line, method,
                           "Review manually or add an executable claim contract.")
     shell_blocks = [b for b in blocks if b["language"] in SHELL and (b["quickstart"] or b["explicit"])]
@@ -238,6 +286,7 @@ def verify(repo, execute=False, timeout=45, check_web=False):
         findings.append(issue("quickstart", "should fix", "No runnable quickstart found", "Add a Quickstart section with fenced sh or bash commands."))
     revision = head(repo)
     clean = revision is not None and not dirty(repo)
+    tree = manual.snapshot_tree(repo, revision, path, content) if reviews is not None and clean else None
     if not clean:
         findings.append(issue("snapshot", "should fix", "No clean committed snapshot", "Commit launch inputs, then run proof against that revision."))
     with tempfile.TemporaryDirectory(prefix="launchproof-") as tmp:
@@ -272,6 +321,8 @@ def verify(repo, execute=False, timeout=45, check_web=False):
                 observed = evidence_value(stdout)
                 if observed is not None:
                     row["observed"] = observed
+                if c:
+                    row.update(command_problem(c))
                 claims.append(row)
                 if not verified:
                     claim_finding("wrong-claim", "blocking", contract["line"], contract["claim"],
@@ -287,9 +338,11 @@ def verify(repo, execute=False, timeout=45, check_web=False):
         evidence_root = target if ready else repo
         suite = None
         test_count = None
+        suite_problem = None
         tested = False
         counted = {}
         for n, line, cleaned in pending:
+            problem = None
             test = TEST_COUNT.search(cleaned)
             file = FILE_COUNT.search(cleaned)
             # Verify only the measured part of a simple statement, not extra
@@ -304,11 +357,17 @@ def verify(repo, execute=False, timeout=45, check_web=False):
                     if suite:
                         code, stdout, stderr = run(suite[1], cwd=target, env=env, timeout=timeout)
                         if code == 0:
-                            test_count = test_total(suite[0], stdout + b"\n" + stderr)
+                            try:
+                                test_count = test_total(suite[0], stdout + b"\n" + stderr)
+                            except (ValueError, TypeError):
+                                pass
+                        if test_count is None:
+                            suite_problem = command_problem(code)
                 if test_count is not None:
                     expected = int(test.group(1).replace(",", ""))
                     auto_row(n, line, "verified" if expected == test_count else "wrong", "executed " + suite[0] + " test count", test_count)
                     continue
+                problem = suite_problem
             elif file and not test and simple_count and len(FILE_COUNT.findall(cleaned)) == 1:
                 adjacent = []
                 if line.rstrip().endswith(":"):
@@ -320,24 +379,103 @@ def verify(repo, execute=False, timeout=45, check_web=False):
                     if command not in counted:
                         code, stdout, _ = run(["bash", "-e", "-o", "pipefail", "-c", command], cwd=target, env=env, timeout=timeout)
                         observed = stdout.strip()
-                        counted[command] = int(observed) if code == 0 and observed.isdigit() else None
-                    if counted[command] is not None:
+                        try:
+                            count = int(observed) if code == 0 and observed.isdigit() else None
+                        except ValueError:
+                            count = None
+                        counted[command] = (count, command_problem(code) if count is None else None)
+                    count, problem = counted[command]
+                    if count is not None:
                         expected = int(file.group(1).replace(",", ""))
-                        auto_row(n, line, "verified" if counted[command] == expected else "wrong", "README file-count command", counted[command])
+                        auto_row(n, line, "verified" if count == expected else "wrong", "README file-count command", count)
                         continue
             else:
                 version = version_check(evidence_root, cleaned)
                 if version:
                     auto_row(n, line, version[0], "configuration consistency only", version[1])
                     continue
-            auto_row(n, line, "cannot check automatically", "No conclusive automatic evidence" + (" (run with --run for execution)" if not execute else ""))
-        if ready and (head(repo) != revision or dirty(repo)):
+            auto_row(n, line, "cannot check automatically", "No conclusive automatic evidence" + (" (run with --run for execution)" if not execute else ""), problem=problem)
+        # Manual decisions are made before findings are merged, and only after
+        # executing the automatic checks. No record can override those checks.
+        lines = text.splitlines()
+        hashes = [digest(line.strip().encode()) for line in lines]
+        counts = Counter(hashes)
+        eligible = {n: (row, line) for row, n, line in automatic
+                    if row["status"] == "cannot check automatically" and "review_reason" not in row}
+        review_tree = tree if tree and manual.snapshot_tree(repo, revision, path, content) == tree else None
+
+        def ineligible(line, n):
+            return (line.strip() in _WITHHELD or counts[hashes[n - 1]] != 1
+                    or (n < len(lines) and lines[n].lstrip().startswith("<!-- launchproof:")))
+
+        updated = None
+        if approve is not None:
+            try:
+                if (review_path is None or not ready or not review_tree or not reviewer or approve not in eligible
+                        or any(not manual.valid_record(r) or manual.checksum(r) != r["record_sha256"] for r in records.values())):
+                    raise ValueError
+                row, line = eligible[approve]
+                if ineligible(line, approve):
+                    raise ValueError
+                prior = records.get((path.name, hashes[approve - 1]))
+                if prior is not None and not manual.stale_reason(prior, revision, review_tree):
+                    raise ValueError
+                record = manual.new_record(path.name, hashes[approve - 1], revision, review_tree, reviewer, note, attachments)
+                if any(manual.same_file(e["path"], review_path) for e in record["evidence"]):
+                    raise ValueError
+                updated = dict(records)
+                updated[path.name, record["claim_sha256"]] = record
+            except (OSError, ValueError, RuntimeError):
+                refused()
+
+        decisions = {}
+        for n, (row, line) in eligible.items():
+            record = (updated if updated is not None else records).get((path.name, hashes[n - 1]))
+            if record is None:
+                continue
+            reason = "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree)
+            decisions[n] = (record, reason)
+
+        changed = ready and (head(repo) != revision or dirty(repo)
+                             or (tree and manual.snapshot_tree(repo, revision, path, content) != tree))
+        if updated is not None:
+            try:
+                if changed or decisions[approve][1]:
+                    raise ValueError
+                manual.save(repo, review_path, raw, updated)
+                records = updated
+            except (OSError, ValueError, RuntimeError):
+                refused()
+                prior = records.get((path.name, hashes[approve - 1]))
+                if prior is None:
+                    decisions.pop(approve)
+                else:
+                    decisions[approve] = (prior, manual.stale_reason(prior, revision, review_tree))
+
+        for n, (record, reason) in decisions.items():
+            row = eligible[n][0]
+            if changed or reason:
+                row.update(state="stale", review_reason="source changed during verification" if changed else reason)
+            elif not ready:
+                row.update(state="unverified", review_reason="record not applied: executed clean snapshot required")
+            else:
+                name = " ".join(redact_text(record["reviewer"]).split())
+                row.update(state="manually verified", reviewer="".join(c if c.isprintable() else "?" for c in name),
+                           reviewed_at=record["reviewed_at"])
+        for row, n, line in automatic:
+            auto_finding(row, n, line)
+        if changed:
             findings.append(issue("stale-snapshot", "should fix", "Source changed during verification", "Rerun proof against a stable committed candidate."))
             ready = False
             for row in claims + steps:
                 if row["status"] == "verified":
                     row["status"] = "cannot check automatically"
     claims.sort(key=lambda row: row["line"])
+    for row in claims:
+        row.setdefault("state", {"verified": "automatically proven", "wrong": "failed"}.get(row["status"], "unverified"))
+    obsolete, stale = obsolete_reviews(records, path.name, counts)
+    claims.extend(obsolete)
+    findings.extend(review_findings + stale)
     return result("readme-proof", dedupe_findings(findings), claims=claims, steps=steps, revision=revision,
                   readme_sha256=digest(content), coverage={"fresh_local_clone": bool(ready),
                   "limits": "Shell execution is not isolation. Arbitrary prose, runtime environments, remote content and rhetorical assertions need human review."})
@@ -350,10 +488,21 @@ def main():
     p.add_argument("--check-web", action="store_true", help="explicitly allow HTTP link requests")
     p.add_argument("--evidence", type=Path, help="write structured evidence (prefer a path outside the repo)")
     p.add_argument("--output", type=Path, help="write Markdown claims report")
+    p.add_argument("--reviews", type=Path, help="manual review records outside the repository")
+    p.add_argument("--approve", type=int, metavar="LINE", help="record a person's review of an unsupported claim")
+    p.add_argument("--reviewer", help="reviewer name (unauthenticated)")
+    p.add_argument("--note", help="manual review note")
+    p.add_argument("--attach", type=Path, action="append", default=[], help="attach an evidence file; repeatable")
     a = p.parse_args()
     if a.timeout < 1:
         p.error("timeout must be positive")
-    data = verify(a.repo, a.run, a.timeout, a.check_web)
+    if a.approve is not None and (not a.run or a.reviews is None or not a.reviewer or not (a.note or a.attach)):
+        p.error("approval requires --run, --reviews, --reviewer and a note or attachment")
+    if a.approve is None and (a.reviewer is not None or a.note is not None or a.attach):
+        p.error("reviewer, note and attachments require --approve")
+    if a.reviews and any(pth and manual.same_file(pth, a.reviews) for pth in (a.evidence, a.output)):
+        p.error("report and evidence paths must differ from the reviews file")
+    data = verify(a.repo, a.run, a.timeout, a.check_web, a.reviews, a.approve, a.reviewer, a.note, a.attach)
     if a.evidence:
         try:
             a.evidence.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
