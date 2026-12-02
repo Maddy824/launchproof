@@ -214,12 +214,24 @@ def readme(repo):
     return None
 
 
+def resolve_path(path):
+    """Resolve new or existing paths, rejecting cycles on all supported versions."""
+    path = Path(path)
+    try:
+        try:
+            return path.resolve(strict=True)
+        except (FileNotFoundError, NotADirectoryError):
+            return path.resolve()
+    except (OSError, RuntimeError) as exc:
+        raise ValueError("path could not be resolved") from exc
+
+
 def safe_path(root, value):
     """Resolve a relative path inside root, including symlink checks."""
     path = Path(value)
     if path.is_absolute():
         raise ValueError("absolute path not allowed")
-    resolved = (root / path).resolve()
+    resolved = resolve_path(root / path)
     if resolved == root or root not in resolved.parents:
         raise ValueError("path must stay inside repository")
     return resolved

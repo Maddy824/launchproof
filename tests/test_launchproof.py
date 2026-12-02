@@ -424,6 +424,45 @@ class ReviewTests(RepoTest):
         commit(self.repo)
         self.assertEqual(self.audit()["claims"][0]["state"], "stale")
 
+    def test_unreadable_readme_reports_all_records_stale(self):
+        other = "Works in 8 environments."
+        self.prepare(self.claim + "\n" + other)
+        for claim in (self.claim, other):
+            self.assertEqual(self.state(self.approve(claim, note="Checked"), claim), "manually verified")
+        before = self.reviews.read_bytes()
+        hashes = {digest(claim.encode()) for claim in (self.claim, other)}
+        path = self.repo / "README.md"
+        for content in (None, b"x" * (8 * 1024 * 1024 + 1), b"\xff"):
+            with self.subTest(size=None if content is None else len(content)):
+                if content is None:
+                    path.unlink()
+                else:
+                    path.write_bytes(content)
+                report = self.audit(execute=False)
+                self.assertEqual({row["claim_sha256"] for row in report["claims"] if row["state"] == "stale"}, hashes)
+                stale = [f for f in report["findings"] if f["rule"] == "stale-review"]
+                self.assertEqual(len(stale), 2)
+                self.assertEqual({f["claim_sha256"] for f in stale}, hashes)
+                self.assertEqual(self.reviews.read_bytes(), before)
+
+    def test_review_becomes_contract(self):
+        self.prepare()
+        self.assertEqual(self.state(self.approve(note="Checked")), "manually verified")
+        before = self.reviews.read_bytes()
+        for expect in ("2", "3"):
+            self.create(readme_with(claim=self.claim, expect=expect))
+            for execute in (False, True):
+                with self.subTest(expect=expect, execute=execute):
+                    report = self.audit(execute=execute)
+                    expected = ("automatically proven" if expect == "2" else "failed") if execute else "unverified"
+                    self.assertEqual(self.state(report), expected)
+                    self.assertEqual(len(report["claims"]), 1)
+                    stale = [f for f in report["findings"] if f["rule"] == "stale-review"]
+                    self.assertEqual(len(stale), 1)
+                    self.assertIn("no longer used", stale[0]["message"])
+                    self.assertEqual(stale[0]["claim_sha256"], digest(self.claim.encode()))
+                    self.assertEqual(self.reviews.read_bytes(), before)
+
     def test_only_attachment_changes(self):
         self.prepare()
         self.assertEqual(self.state(self.approve(attachments=[self.attachment])), "manually verified")
@@ -471,6 +510,11 @@ class ReviewTests(RepoTest):
         report = self.audit()
         self.assertEqual([self.state(report, c) for c in names], ["failed", "failed", "automatically proven"])
         self.assertTrue({"wrong-claim", "automatic-claim-mismatch"} <= rules(report))
+        self.assertEqual(len(report["claims"]), 3)
+        stale = [f for f in report["findings"] if f["rule"] == "stale-review"]
+        self.assertEqual(len(stale), 3)
+        self.assertEqual({f["claim_sha256"] for f in stale}, {digest(c.encode()) for c in names})
+        self.assertTrue(all("no longer used" in f["message"] for f in stale))
 
     def assert_count_review_refused(self, claims, state, reason):
         def assert_rows(report):
@@ -494,7 +538,10 @@ class ReviewTests(RepoTest):
                    for c in claims]
         self.reviews.write_text(json.dumps({"version": 1, "reviews": records}))
         before = self.reviews.read_bytes()
-        assert_rows(self.audit())
+        report = self.audit()
+        assert_rows(report)
+        stale = [f for f in report["findings"] if f["rule"] == "stale-review"]
+        self.assertEqual(len(stale), len(claims) if state == "failed" else 0)
         self.assertEqual(self.reviews.read_bytes(), before)
 
     def test_failed_count_commands_and_cached_claims_cannot_be_reviewed(self):
@@ -1028,6 +1075,66 @@ class ReviewTests(RepoTest):
 
 
 class CorruptReviewsTests(RepoTest):
+    def test_cyclic_review_and_argument_paths_are_safe(self):
+        self.create()
+        proof = ROOT / "skills/readme-proof/scripts/readme_proof.py"
+        gate = ROOT / "skills/launch-check/scripts/launch_check.py"
+        cycle = self.base / "cycle"
+        alias = self.base / "alias"
+        cycle.symlink_to(alias.name)
+        alias.symlink_to(cycle.name)
+        report = self.base / "report.md"
+        evidence = self.base / "evidence.json"
+        for path in (report, evidence):
+            path.write_text("Unchanged")
+        for reviews in (cycle, cycle / "reviews.json"):
+            for script, options in ((proof, ["--output", str(report), "--evidence", str(evidence)]),
+                                    (gate, ["--output", str(report)]),
+                                    (gate, [])):
+                with self.subTest(reviews=reviews.name, script=script.name, options=options):
+                    code, out, err = run([sys.executable, "-B", str(script), str(self.repo), "--json",
+                                          "--reviews", str(reviews), *options])
+                    self.assertEqual(code, 1)
+                    self.assertNotIn(b"Traceback", err)
+                    data = json.loads(out)
+                    rule = "reviews-file" if script == proof else "readme-proof:reviews-file"
+                    self.assertEqual(data["status"], "blocked")
+                    self.assertIn(rule, rules(data))
+                    self.assertEqual(report.read_text(), "Unchanged")
+                    self.assertEqual(evidence.read_text(), "Unchanged")
+                    self.assertFalse((self.repo / "LAUNCH-REPORT.md").exists())
+        self.assertEqual(os.readlink(cycle), alias.name)
+        self.assertEqual(os.readlink(alias), cycle.name)
+
+        valid = self.base / "reviews.json"
+        for script, option, rule in ((proof, "--output", "report-write"),
+                                     (proof, "--evidence", "evidence-write"),
+                                     (gate, "--output", "report-write")):
+            with self.subTest(option=option):
+                code, out, err = run([sys.executable, "-B", str(script), str(self.repo), "--json",
+                                      "--reviews", str(valid), option, str(cycle)])
+                self.assertEqual(code, 1)
+                self.assertNotIn(b"Traceback", err)
+                self.assertIn(rule, rules(json.loads(out)))
+        self.assertFalse(valid.exists())
+
+        claim = "Works in 9 environments."
+        self.create(readme_with() + "\n" + claim + "\n")
+        (self.repo / "cycle").symlink_to("cycle")
+        commit(self.repo)
+        self.assertIn("output-path", rules(demo(self.repo, "cycle/demo.gif", "demo.tape", True, 10)))
+        self.assertIn("card-input", rules(social(self.repo, "cycle/card.png", "Name", "Pitch", [], "editorial", 10)))
+        line = (self.repo / "README.md").read_text().splitlines().index(claim) + 1
+        for option, value in (("--attach", cycle), ("--depends", Path("cycle"))):
+            with self.subTest(option=option):
+                code, out, err = run([sys.executable, "-B", str(proof), str(self.repo), "--json", "--run",
+                                      "--reviews", str(valid), "--approve", str(line), "--reviewer", "Fixture",
+                                      option, str(value)])
+                self.assertEqual(code, 1)
+                self.assertNotIn(b"Traceback", err)
+                self.assertIn("review-refused", rules(json.loads(out)))
+                self.assertFalse(valid.exists())
+
     def test_corrupt_reviews_file_is_reported_not_overwritten(self):
         self.create()
         bad = self.base / "reviews.json"

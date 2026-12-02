@@ -124,9 +124,15 @@ def main():
     if a.timeout < 1:
         p.error("timeout must be positive")
     report = None if a.no_report else a.output or a.repo / "LAUNCH-REPORT.md"
-    if outputs_conflict(a.repo, a.reviews, (report,)):
+    conflict = outputs_conflict(a.repo, a.reviews, (report,))
+    if conflict:
         p.error("report path must differ from reviews and attachments")
+    if conflict is None:
+        report = None
     data = check(a.repo, a.run, a.timeout, a.remote, a.reviews)
-    if outputs_conflict(a.repo, a.reviews, (report,)):
+    conflict = outputs_conflict(a.repo, a.reviews, (report,))
+    if conflict:
         p.error("report path must differ from reviews and attachments")
+    if conflict is None:
+        report = None
     return finish(a, data, report)

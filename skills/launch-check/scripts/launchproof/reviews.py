@@ -7,7 +7,7 @@ import re
 import stat
 import tempfile
 
-from .common import LIMIT, digest, git, head, dirty, readme
+from .common import LIMIT, digest, git, head, dirty, readme, resolve_path
 from .leaks import ASSIGNED, PATTERNS, SECRET_RULES, redact_text
 
 FIELDS = {"readme", "claim_sha256", "commit", "tree", "reviewer", "reviewed_at", "note", "evidence", "record_sha256", "dependencies", "manifests"}
@@ -186,7 +186,7 @@ def regular_bytes(path):
 
 
 def outside(repo, path):
-    path = Path(path).resolve()
+    path = resolve_path(path)
     if path == repo or repo in path.parents:
         raise ValueError
     return path
@@ -302,10 +302,14 @@ def lock_path(path):
 
 
 def outputs_conflict(repo, reviews, outputs, attachments=()):
+    """Return None when the reviews location cannot be resolved safely."""
     outputs = [p for p in outputs if p is not None]
     if reviews is None or not outputs:
         return False
-    path = Path(reviews).resolve()
+    try:
+        path = resolve_path(reviews)
+    except (OSError, ValueError, RuntimeError):
+        return None  # Verification reports the unsafe file; suppress output writes.
     protected = [path, lock_path(path), *attachments]
     try:
         _, _, records = load(repo.resolve(), reviews)

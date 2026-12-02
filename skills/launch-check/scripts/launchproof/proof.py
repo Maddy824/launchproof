@@ -197,7 +197,7 @@ def claim_quote(line):
     return '"' + (clean[:157] + "..." if len(clean) > 160 else clean) + '"'
 
 
-def obsolete_reviews(records, name, hashes):
+def obsolete_reviews(records, name, hashes, unused=()):
     claims, findings = [], []
     for (readme_name, claim_hash), record in records.items():
         if readme_name != name or claim_hash not in hashes:
@@ -207,6 +207,9 @@ def obsolete_reviews(records, name, hashes):
                            "review_reason": "claim or README changed: " + readme_name})
             findings.append(issue("stale-review", "should fix", "A formerly reviewed claim changed or was removed (" + claim_hash[:12] + ")",
                                   "Review the current README and retire obsolete records.", claim_sha256=claim_hash))
+        elif claim_hash in unused:
+            findings.append(issue("stale-review", "should fix", "Manual review is no longer used for a claim with automatic evidence or a contract (" + claim_hash[:12] + ")",
+                                  "Retire the obsolete review record.", claim_sha256=claim_hash))
     return claims, findings
 
 
@@ -235,14 +238,16 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
     if path.stat().st_size > LIMIT:
         if approve is not None:
             refused()
-        return result("readme-proof", review_findings + [issue("readme", "should fix", "README exceeds the proof read limit", "Shorten the README.")], claims=[], steps=[])
+        obsolete, stale = obsolete_reviews(records, None, ())
+        return result("readme-proof", review_findings + stale + [issue("readme", "should fix", "README exceeds the proof read limit", "Shorten the README.")], claims=obsolete, steps=[])
     content = path.read_bytes()
     try:
         text = content.decode("utf-8")
     except UnicodeError:
         if approve is not None:
             refused()
-        return result("readme-proof", review_findings + [issue("readme", "should fix", "README is not UTF-8", "Save a UTF-8 README.")], claims=[], steps=[])
+        obsolete, stale = obsolete_reviews(records, None, ())
+        return result("readme-proof", review_findings + stale + [issue("readme", "should fix", "README is not UTF-8", "Save a UTF-8 README.")], claims=obsolete, steps=[])
     _WITHHELD.clear()
     _WITHHELD.update(withheld_lines(text))
     prose, blocks, contracts, problems = parse(text)
@@ -405,6 +410,9 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
         lines = text.splitlines()
         hashes = [digest(line.strip().encode()) for line in lines]
         counts = Counter(hashes)
+        unused = {hashes[c["line"] - 1] for c in contracts}
+        unused.update(hashes[n - 1] for row, n, _ in automatic
+                      if row["status"] in ("verified", "wrong") or row.get("state") == "failed")
         eligible = {n: (row, line) for row, n, line in automatic
                     if row["status"] == "cannot check automatically" and "review_reason" not in row}
         review_tree = tree if tree and manual.snapshot_tree(repo, revision, path, content) == tree else None
@@ -479,7 +487,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
     claims.sort(key=lambda row: row["line"])
     for row in claims:
         row.setdefault("state", {"verified": "automatically proven", "wrong": "failed"}.get(row["status"], "unverified"))
-    obsolete, stale = obsolete_reviews(records, path.name, {hashes[row["line"] - 1] for row in claims})
+    obsolete, stale = obsolete_reviews(records, path.name, {hashes[row["line"] - 1] for row in claims}, unused)
     claims.extend(obsolete)
     findings.extend(review_findings + stale)
     return result("readme-proof", dedupe_findings(findings), claims=claims, steps=steps, revision=revision,
@@ -508,11 +516,17 @@ def main():
         p.error("approval requires --run, --reviews, --reviewer and a note, attachment or dependency")
     if a.approve is None and (a.reviewer is not None or a.note is not None or a.attach or a.depends):
         p.error("reviewer, note, attachments and dependencies require --approve")
-    if manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach):
+    conflict = manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach)
+    if conflict:
         p.error("report and evidence paths must differ from reviews and attachments")
+    if conflict is None:
+        a.evidence = a.output = None
     data = verify(a.repo, a.run, a.timeout, a.check_web, a.reviews, a.approve, a.reviewer, a.note, a.attach, a.depends)
-    if manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach):
+    conflict = manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach)
+    if conflict:
         p.error("report and evidence paths must differ from reviews and attachments")
+    if conflict is None:
+        a.evidence = a.output = None
     if a.evidence:
         try:
             a.evidence.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
