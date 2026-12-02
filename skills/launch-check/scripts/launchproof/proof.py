@@ -199,18 +199,19 @@ def claim_quote(line):
 
 def obsolete_reviews(records, name, hashes):
     claims, findings = [], []
-    for readme_name, claim_hash in records:
+    for (readme_name, claim_hash), record in records.items():
         if readme_name != name or claim_hash not in hashes:
             claims.append({"claim": "[previous claim changed or removed: " + claim_hash[:12] + "]",
                            "claim_sha256": claim_hash, "status": "cannot check automatically",
-                           "state": "stale", "review_reason": "claim or README changed"})
+                           "state": "stale", "binding": manual.binding(record),
+                           "review_reason": "claim or README changed: " + readme_name})
             findings.append(issue("stale-review", "should fix", "A formerly reviewed claim changed or was removed (" + claim_hash[:12] + ")",
                                   "Review the current README and retire obsolete records.", claim_sha256=claim_hash))
     return claims, findings
 
 
 def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
-           approve=None, reviewer=None, note=None, attachments=()):
+           approve=None, reviewer=None, note=None, attachments=(), dependencies=()):
     repo = repo.resolve()
     review_path, raw, records = None, None, {}
     review_findings = []
@@ -422,9 +423,9 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                 if ineligible(line, approve):
                     raise ValueError
                 prior = records.get((path.name, hashes[approve - 1]))
-                if prior is not None and not manual.stale_reason(prior, revision, review_tree):
+                if prior is not None and not manual.stale_reason(prior, revision, review_tree, repo):
                     raise ValueError
-                record = manual.new_record(path.name, hashes[approve - 1], revision, review_tree, reviewer, note, attachments)
+                record = manual.new_record(path.name, hashes[approve - 1], revision, review_tree, reviewer, note, attachments, dependencies, repo)
                 if any(manual.same_file(e["path"], p) for e in record["evidence"]
                        for p in (review_path, manual.lock_path(review_path))):
                     raise ValueError
@@ -437,7 +438,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                              or (tree and manual.snapshot_tree(repo, revision, path, content) != tree))
         if updated is not None:
             try:
-                if changed or manual.stale_reason(record, revision, review_tree):
+                if changed or manual.stale_reason(record, revision, review_tree, repo):
                     raise ValueError
                 manual.save(repo, review_path, raw, updated)
                 records = updated
@@ -457,7 +458,8 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
             if record is None:
                 continue
             reason = ("record changed or removed during verification" if current.get(key) != record else
-                      "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree))
+                      "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree, repo))
+            row["binding"] = manual.binding(record)
             if changed or reason:
                 row.update(state="stale", review_reason="source changed during verification" if changed else reason)
             elif not ready:
@@ -497,16 +499,18 @@ def main():
     p.add_argument("--reviewer", help="reviewer name (unauthenticated)")
     p.add_argument("--note", help="manual review note")
     p.add_argument("--attach", type=Path, action="append", default=[], help="attach an evidence file; repeatable")
+    p.add_argument("--depends", type=Path, action="append", default=[], metavar="REPO_PATH",
+                   help="declare a tracked file or folder dependency; repeatable, requires --approve")
     a = p.parse_args()
     if a.timeout < 1:
         p.error("timeout must be positive")
-    if a.approve is not None and (not a.run or a.reviews is None or not a.reviewer or not (a.note or a.attach)):
-        p.error("approval requires --run, --reviews, --reviewer and a note or attachment")
-    if a.approve is None and (a.reviewer is not None or a.note is not None or a.attach):
-        p.error("reviewer, note and attachments require --approve")
+    if a.approve is not None and (not a.run or a.reviews is None or not a.reviewer or not (a.note or a.attach or a.depends)):
+        p.error("approval requires --run, --reviews, --reviewer and a note, attachment or dependency")
+    if a.approve is None and (a.reviewer is not None or a.note is not None or a.attach or a.depends):
+        p.error("reviewer, note, attachments and dependencies require --approve")
     if manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach):
         p.error("report and evidence paths must differ from reviews and attachments")
-    data = verify(a.repo, a.run, a.timeout, a.check_web, a.reviews, a.approve, a.reviewer, a.note, a.attach)
+    data = verify(a.repo, a.run, a.timeout, a.check_web, a.reviews, a.approve, a.reviewer, a.note, a.attach, a.depends)
     if manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach):
         p.error("report and evidence paths must differ from reviews and attachments")
     if a.evidence:

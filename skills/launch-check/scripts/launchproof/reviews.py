@@ -1,6 +1,5 @@
 """Local manual claim records; checksums detect edits, not authorship."""
 from datetime import datetime, timedelta, timezone
-import fcntl
 import json
 import os
 from pathlib import Path
@@ -9,9 +8,115 @@ import stat
 import tempfile
 
 from .common import LIMIT, digest, git, head, dirty, readme
-from .leaks import ASSIGNED, PATTERNS, SECRET_RULES
+from .leaks import ASSIGNED, PATTERNS, SECRET_RULES, redact_text
 
-FIELDS = {"readme", "claim_sha256", "commit", "tree", "reviewer", "reviewed_at", "note", "evidence", "record_sha256"}
+FIELDS = {"readme", "claim_sha256", "commit", "tree", "reviewer", "reviewed_at", "note", "evidence", "record_sha256", "dependencies", "manifests"}
+
+
+# Exact basenames, at any depth; intentionally not a dependency resolver.
+MANIFESTS = frozenset({
+    "package.json", "package-lock.json", "pnpm-lock.yaml", "yarn.lock",
+    "bun.lock", "bun.lockb", "pyproject.toml", "requirements.txt", "setup.py",
+    "setup.cfg", "Pipfile", "Pipfile.lock", "poetry.lock", "uv.lock",
+    "Cargo.toml", "Cargo.lock", "go.mod", "go.sum", "Gemfile", "Gemfile.lock",
+    "composer.json", "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts",
+    "gradle.lockfile",
+})
+MODES = {"100644", "100755", "040000"}
+
+
+def repo_path(value):
+    return (isinstance(value, str) and bool(value) and
+            all(part not in ("", ".", "..") for part in value.split("/")) and "\0" not in value)
+
+
+def tracked_items(items, lengths, manifests=False):
+    if not isinstance(items, list):
+        return False
+    paths = []
+    for item in items:
+        if (not isinstance(item, dict) or set(item) != {"path", "mode", "oid"}
+                or not repo_path(item["path"]) or not isinstance(item["mode"], str)
+                or item["mode"] not in MODES or not hex_hash(item["oid"], lengths)):
+            return False
+        if manifests and (item["mode"] == "040000" or Path(item["path"]).name not in MANIFESTS):
+            return False
+        paths.append(item["path"])
+    return paths == sorted(set(paths))
+
+
+def tree_items(repo, revision):
+    code, output, _ = git(repo, "ls-tree", "-r", "-t", "-z", "--full-tree", revision)
+    if code:
+        raise ValueError
+    items = {}
+    for entry in output.split(b"\0"):
+        if not entry:
+            continue
+        meta, path = entry.split(b"\t", 1)
+        mode, kind, oid = meta.decode("ascii").split()
+        name = os.fsdecode(path)
+        if (not repo_path(name) or name in items or not hex_hash(oid, (40, 64))
+                or (mode, kind) not in {("100644", "blob"), ("100755", "blob"),
+                                         ("040000", "tree"), ("120000", "blob"), ("160000", "commit")}):
+            raise ValueError
+        items[name] = dict(path=name, mode=mode, oid=oid)
+    return items
+
+
+def manifest_items(items):
+    return [items[name] for name in sorted(items)
+            if items[name]["mode"] != "040000" and Path(name).name in MANIFESTS]
+
+
+def safe_dependency(items, name):
+    item = items.get(name)
+    return (item is not None and item["mode"] in MODES and
+            (item["mode"] != "040000" or all(
+                child["mode"] in MODES for path, child in items.items() if path.startswith(name + "/"))))
+
+
+def declared_items(repo, items, paths):
+    names = set()
+    for path in paths:
+        path = Path(path)
+        candidate = path if path.is_absolute() else repo / path
+        name = candidate.relative_to(repo).as_posix()
+        if not repo_path(name) or not safe_dependency(items, name):
+            raise ValueError
+        # Do not resolve aliases: every component must refer to the listed entry.
+        current = repo
+        for part in name.split("/"):
+            current /= part
+            if current.is_symlink():
+                raise ValueError
+        if not current.exists():
+            raise ValueError
+        names.add(name)
+    return [items[name] for name in sorted(names)]
+
+
+def overlaps_attachments(repo, items, tracked, evidence):
+    paths = {item["path"] for item in tracked}
+    folders = [item["path"] + "/" for item in tracked if item["mode"] == "040000"]
+    # Include descendants and hard-link aliases, not just exact spelling.
+    return any(same_file(repo / name, entry["path"])
+               for name in items if name in paths or any(name.startswith(folder) for folder in folders)
+               for entry in evidence)
+
+
+def binding(record):
+    if not valid_record(record):
+        return "invalid binding"
+    if not record["dependencies"]:
+        return "revision"
+    count = len({item["path"] for item in record["dependencies"] + record["manifests"]})
+    return str(count) + " tracked items"
+
+
+def changed_paths(names):
+    return ", ".join("".join(c if c.isprintable() else "?" for c in redact_text(name))
+                     for name in sorted(set(names)))
 
 
 def checksum(record):
@@ -33,7 +138,7 @@ def hex_hash(value, lengths=(64,)):
 def record_shape(row):
     if not isinstance(row, dict) or set(row) != FIELDS:
         return False
-    if not all(isinstance(row[k], str) for k in FIELDS - {"evidence"}):
+    if not all(isinstance(row[k], str) for k in FIELDS - {"evidence", "dependencies", "manifests"}):
         return False
     evidence = row["evidence"]
     return (row["readme"] in ("README.md", "README.markdown", "readme.md") and hex_hash(row["claim_sha256"])
@@ -58,7 +163,15 @@ def valid_record(row):
     except ValueError:
         return False
     evidence = row["evidence"]
-    return ((bool(row["note"].strip()) or bool(evidence))
+    lengths = (len(row["commit"]),)
+    deps, manifests = row["dependencies"], row["manifests"]
+    if (not hex_hash(row["tree"], lengths) or not tracked_items(deps, lengths)
+            or not tracked_items(manifests, lengths, manifests=True) or (manifests and not deps)):
+        return False
+    declared = {item["path"]: item for item in deps}
+    if any(item["path"] in declared and item != declared[item["path"]] for item in manifests):
+        return False
+    return ((bool(row["note"].strip()) or bool(evidence) or bool(deps))
             and all(Path(e["path"]).is_absolute() and hex_hash(e["sha256"]) for e in evidence))
 
 
@@ -98,7 +211,8 @@ def load(repo, path):
         raise ValueError
     records = {}
     for row in data["reviews"]:
-        if not record_shape(row):
+        if (not isinstance(row, dict) or row.get("readme") not in ("README.md", "README.markdown", "readme.md")
+                or not hex_hash(row.get("claim_sha256"))):
             raise ValueError
         key = row["readme"], row["claim_sha256"]
         if key in records:
@@ -129,15 +243,32 @@ def attachment(path):
     return {"path": str(path.resolve()), "sha256": value}
 
 
-def stale_reason(record, revision, tree):
-    if checksum(record) != record["record_sha256"]:
-        return "record checksum changed"
+def stale_reason(record, revision, tree, repo):
     if not valid_record(record):
         return "invalid record fields"
+    if checksum(record) != record["record_sha256"]:
+        return "record checksum changed"
     if not tree:
         return "executed clean snapshot required"
-    if record["commit"] != revision or record["tree"] != tree:
-        return "revision or tree changed"
+    if not record["dependencies"]:
+        if record["commit"] != revision or record["tree"] != tree:
+            return "revision or tree changed"
+    else:
+        if (record["commit"] == revision and record["tree"] != tree):
+            return "invalid record fields"
+        try:
+            items = tree_items(repo, revision)
+            changed = [item["path"] for item in record["dependencies"]
+                       if items.get(item["path"]) != item or not safe_dependency(items, item["path"])]
+            before = {item["path"]: item for item in record["manifests"]}
+            after = {item["path"]: item for item in manifest_items(items)}
+            changed.extend(name for name in before.keys() | after.keys() if before.get(name) != after.get(name))
+            if changed:
+                return "tracked evidence changed: " + changed_paths(changed)
+            if overlaps_attachments(repo, items, record["dependencies"] + record["manifests"], record["evidence"]):
+                return "attachment overlaps tracked evidence"
+        except (OSError, ValueError, RuntimeError):
+            return "tracked evidence unavailable or invalid"
     try:
         if any(attachment(e["path"])["sha256"] != e["sha256"] for e in record["evidence"]):
             return "evidence changed"
@@ -146,12 +277,20 @@ def stale_reason(record, revision, tree):
     return None
 
 
-def new_record(name, claim_hash, revision, tree, reviewer, note, attachments):
+def new_record(name, claim_hash, revision, tree, reviewer, note, attachments, dependencies=(), repo=None):
     if not valid_reviewer(reviewer):
         raise ValueError
+    evidence = [attachment(p) for p in attachments]
+    declared, manifests = [], []
+    if dependencies:
+        items = tree_items(repo, revision)
+        declared = declared_items(repo, items, dependencies)
+        manifests = manifest_items(items)
+        if overlaps_attachments(repo, items, declared + manifests, evidence):
+            raise ValueError
     row = dict(readme=name, claim_sha256=claim_hash, commit=revision, tree=tree,
                reviewer=reviewer.strip(), reviewed_at=datetime.now(timezone.utc).isoformat(),
-               note=note or "", evidence=[attachment(p) for p in attachments])
+               note=note or "", evidence=evidence, dependencies=declared, manifests=manifests)
     row["record_sha256"] = checksum(row)
     if not valid_record(row):
         raise ValueError
@@ -170,13 +309,15 @@ def outputs_conflict(repo, reviews, outputs, attachments=()):
     protected = [path, lock_path(path), *attachments]
     try:
         _, _, records = load(repo.resolve(), reviews)
-        protected.extend(e["path"] for r in records.values() for e in r["evidence"])
+        protected.extend(e["path"] for r in records.values() if record_shape(r) for e in r["evidence"])
     except (OSError, ValueError, RuntimeError):
         pass  # verification reports the unsafe or corrupt file; only protect it here
     return any(same_file(output, source) for output in outputs for source in protected)
 
 
 def save(repo, path, raw, records):
+    import fcntl
+
     data = (json.dumps({"version": 1, "reviews": list(records.values())}, indent=2) + "\n").encode()
     if len(data) > LIMIT:
         raise ValueError

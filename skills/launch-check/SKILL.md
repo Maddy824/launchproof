@@ -23,8 +23,13 @@ Review the README commands first. --run executes them in a fresh local clone,
 not a security sandbox. Without it the static checks run but proof is incomplete.
 
 Pass --reviews FILE to include private manual claim records from readme-proof.
-Use --run on the same clean committed candidate; records become stale when
-the claim, revision or evidence changes. An agent may prepare evidence, but
+Use --run on a clean committed candidate. Reviews are revision-bound by
+default. Reviews approved with repeatable --depends can survive unrelated
+commits, but become stale if the claim, declared tracked evidence, tracked
+manifest or lockfile set, attachment or record changes. The redo decision
+depends on the completeness of the declared inputs: the person approving
+asserts the list is complete; if unsure, omit --depends. Reports show the
+binding and changed tracked paths where applicable. An agent may prepare evidence, but
 only a person approves; an agent never records a review on its own. See
 readme-proof for the approval command and record limits. Manual verification
 only resolves unsupported claim findings; failed proof, broken links and

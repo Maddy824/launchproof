@@ -10,6 +10,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/launch-check/scripts"))
 sys.path.insert(0, str(ROOT / "examples"))
+from launchproof.check import check
 from launchproof.common import files, finding_kinds, git, head, run
 from run_fixture import materialize
 
@@ -105,6 +106,10 @@ def main():
                 ok = False
                 observed = set()
             record(name + " fixture", ok, "observed: " + ", ".join(sorted(expected & observed)))
+    own = check(ROOT)
+    blockers = [f["rule"] for f in own["findings"] if f["severity"] == "blocking"]
+    record("repository launch check (offline)", own["status"] != "blocked" and not blockers,
+           ", ".join(blockers) if blockers else "no blocking findings")
     violations, coverage = policy()
     record("publication policy", not violations, coverage + ("; " + "; ".join(violations) if violations else ""))
     invalid = frontmatter()

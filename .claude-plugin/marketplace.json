@@ -2,6 +2,6 @@
   "name": "launchproof",
   "owner": {"name": "Madhav Sunil"},
   "plugins": [
-    {"name": "launchproof", "source": "./", "description": "Local evidence checks for repository launch readiness."}
+    {"name": "launchproof", "source": "./", "version": "0.2.0", "description": "Local evidence checks for repository launch readiness."}
   ]
 }

@@ -62,6 +62,8 @@ Each script has `--help` and `--json` options. Optional renderers are not needed
 - **Look back, not just at HEAD.** Scan reachable history and the index as well as current files. Group overlapping detections rather than repeating the same secret warning.
 - **Draft only.** Prepare launch posts from verified executable contracts. Never post, sign in, vote, push, or upload anything. Review and publish yourself.
 
+Manual claim reviews can bind to a revision or declared tracked evidence.
+
 ## Limits
 
 Review all commands before using `--run`. A fresh clone and stripped environment are not a security sandbox. The scanner does not inspect raster pixels, arbitrary binaries, archived contents or unreachable objects. A version matrix describes configured coverage, not a successful compatibility test. Review unknown claims, actual media, remote settings and current venue rules manually. Demo and preview generation need optional local tools.

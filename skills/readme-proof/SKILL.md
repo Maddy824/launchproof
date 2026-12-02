@@ -59,17 +59,40 @@ python3 skills/readme-proof/scripts/readme_proof.py . --run --reviews /tmp/revie
 ```
 
 Replace LINE with the README line number. Supply a note, repeatable --attach
-FILE arguments, or both. Attachments must be regular non-symlink files within
+FILE arguments, repeatable --depends REPO_PATH arguments, or a combination. Attachments must be regular non-symlink files within
 the proof size limit; their absolute paths and hashes are stored privately.
-The record binds to the raw stripped claim, README name, commit, tree and
-attachment hashes. Only an executed clean snapshot can use a record. A valid
-record remains unverified when execution is skipped or a clone is unavailable.
-A change to the claim, revision, attachment or record makes it stale; duplicate claims
-or ambiguous files cannot be approved. Remove obsolete records deliberately.
+The record always binds to the raw stripped claim, README name, attachment
+hashes and record checksum. Without --depends, it also binds to the exact
+commit and tree; notes and attachments alone never survive a new revision.
+
+To bind to tracked evidence instead, pass --depends for each file or folder
+the claim depends on (scripts, inputs, configs, results). Paths are relative
+to the repository root. The approver asserts that the dependency list is
+complete; if unsure, omit --depends. Each path binds to its committed mode
+and object ID, including the whole tree ID for a folder. Untracked, ignored
+(untracked), missing, outside, root, symlink and submodule paths are refused,
+as are folders containing tracked symlinks or submodules. Do not attach a
+file also covered by a dependency. In this mode the record can survive a new
+commit, but changed, removed or renamed evidence makes it stale. The set of
+tracked dependency manifests and lockfiles is also bound automatically at
+any depth, by exact basename:
+
+- package.json, package-lock.json, pnpm-lock.yaml, yarn.lock, bun.lock, bun.lockb
+- pyproject.toml, requirements.txt, setup.py, setup.cfg, Pipfile, Pipfile.lock, poetry.lock, uv.lock
+- Cargo.toml, Cargo.lock, go.mod, go.sum, Gemfile, Gemfile.lock
+- composer.json, composer.lock, pom.xml, build.gradle, build.gradle.kts, gradle.lockfile
+
+Adding, removing or changing any of these files invalidates the review.
+This list does not discover all build inputs or indirect dependencies.
+Only an executed clean snapshot can use a record. A valid record remains
+unverified when execution is skipped or a clone is unavailable. A changed
+claim, README name, attachment or record makes either mode stale. Duplicate
+claims or ambiguous files cannot be approved. Remove obsolete records deliberately.
 The record checksum detects edits, not authentication; the reviewer name is
 unauthenticated. Keep the file private, backed up and under your control.
 Manual verification never overrides automatic failures, broken links or leak
 findings. An attempted count check that fails or yields unreadable output
 cannot be manually approved. Manually verified claims are excluded from launch drafts.
 Reports show automatic proof, manual verification, unverified, stale and
-failed states; notes and attachment paths are not shown.
+failed states, the review binding and changed tracked paths where applicable;
+notes and attachment paths are not shown.

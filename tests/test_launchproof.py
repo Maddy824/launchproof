@@ -764,6 +764,269 @@ class ReviewTests(RepoTest):
         self.assertTrue({"leak-scan:vcs-token", "readme-proof:broken-link", "readme-proof:quickstart-failed"} <= rules(report))
 
 
+    def bound(self, *paths, claim=None, **kwargs):
+        report = self.approve(claim, dependencies=paths, **kwargs)
+        self.assertEqual(self.state(report, claim), "manually verified")
+        return report
+
+    def prepare_dependency(self, name="benchmark.txt", claim=None):
+        path = self.repo / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("original")
+        self.prepare(claim)
+        return path
+
+    def assert_dependency_stale(self, path):
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        row = report["claims"][1]
+        self.assertIn(path, row["review_reason"])
+        self.assertIn(path, markdown(report))
+        self.assertIn("tracked items", row["binding"])
+        self.assertIn("unverified-claim", rules(report))
+
+    def test_dependency_unrelated_commit_stays_valid(self):
+        path = self.prepare_dependency("bench mark.txt")
+        second = self.repo / "input.txt"
+        second.write_text("input")
+        commit(self.repo)
+        entry = ROOT / "skills/readme-proof/scripts/readme_proof.py"
+        code, out, _ = run([sys.executable, "-B", str(entry), str(self.repo), "--run", "--json",
+                            "--reviews", str(self.reviews), "--approve", str(self.line()),
+                            "--reviewer", "Fixture", "--depends", path.name, "--depends", second.name])
+        self.assertEqual(code, 0)
+        self.assertEqual(self.state(json.loads(out)), "manually verified")
+        row = self.record()
+        for item, name in zip(row["dependencies"], (path.name, second.name)):
+            mode, _, oid = git(self.repo, "ls-tree", "HEAD", "--", name)[1].decode().split("\t")[0].split()
+            self.assertEqual(item, dict(path=name, mode=mode, oid=oid))
+        (self.repo / "unrelated.txt").write_text("unrelated")
+        commit(self.repo)
+        report = self.audit()
+        self.assertEqual(self.state(report), "manually verified")
+        self.assertEqual(report["claims"][1]["binding"], "2 tracked items")
+        self.assertIn("2 tracked items", markdown(report))
+        self.assertEqual(self.record(), row)
+        self.assertEqual(self.state(self.audit(execute=False)), "unverified")
+        code, _, _ = run([sys.executable, "-B", str(entry), str(self.repo), "--depends", path.name])
+        self.assertEqual(code, 2)
+
+    def test_dependency_changed_is_stale(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        path.write_text("changed")
+        commit(self.repo)
+        self.assert_dependency_stale(path.name)
+
+    def test_dependency_deleted_is_stale(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        path.unlink()
+        commit(self.repo)
+        self.assert_dependency_stale(path.name)
+
+    def test_dependency_renamed_is_stale(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        path.rename(self.repo / "renamed.txt")
+        commit(self.repo)
+        self.assert_dependency_stale(path.name)
+
+    def test_folder_dependency_gains_file_is_stale(self):
+        self.prepare_dependency("bench/data.txt")
+        self.bound("bench")
+        self.assertEqual(self.record()["dependencies"][0]["mode"], "040000")
+        (self.repo / "bench/new.txt").touch()
+        commit(self.repo)
+        self.assert_dependency_stale("bench")
+
+    def test_dependency_mode_change_is_stale(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        old_oid = self.record()["dependencies"][0]["oid"]
+        path.chmod(0o755)
+        commit(self.repo)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD:" + path.name)[1].decode().strip(), old_oid)
+        self.assert_dependency_stale(path.name)
+
+    def test_lockfile_changed_is_stale(self):
+        path = self.prepare_dependency("nested/uv.lock")
+        evidence = self.repo / "data.txt"
+        evidence.touch()
+        commit(self.repo)
+        report = self.bound(evidence.name)
+        self.assertEqual(report["claims"][1]["binding"], "2 tracked items")
+        self.assertEqual(self.record()["manifests"][0]["path"], "nested/uv.lock")
+        path.write_text("changed")
+        commit(self.repo)
+        self.assert_dependency_stale("nested/uv.lock")
+
+    def test_lockfile_added_is_stale(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        (self.repo / "uv.lock").touch()
+        commit(self.repo)
+        self.assert_dependency_stale("uv.lock")
+
+    def test_manifest_removed_is_stale(self):
+        path = self.prepare_dependency("package.json")
+        evidence = self.repo / "data.txt"
+        evidence.touch()
+        commit(self.repo)
+        self.bound(evidence.name)
+        path.unlink()
+        commit(self.repo)
+        self.assert_dependency_stale(path.name)
+
+    def test_no_dependencies_with_attachment_new_commit_is_stale(self):
+        self.prepare()
+        self.assertEqual(self.state(self.approve(attachments=[self.attachment])), "manually verified")
+        (self.repo / "unrelated.txt").touch()
+        commit(self.repo)
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        self.assertEqual(report["claims"][1]["binding"], "revision")
+
+    def test_dependency_readme_edited_elsewhere_stays_valid(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        readme = self.repo / "README.md"
+        readme.write_text(readme.read_text() + "\nUnrelated prose.\n")
+        commit(self.repo)
+        self.assertEqual(self.state(self.audit()), "manually verified")
+
+    def test_dependency_claim_edited_is_stale(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        self.prepare("Works in 8 environments.")
+        report = self.audit()
+        self.assertEqual(report["claims"][-1]["state"], "stale")
+        self.assertEqual(report["claims"][-1]["binding"], "1 tracked items")
+        self.assertIn("README.md", report["claims"][-1]["review_reason"])
+
+    def test_dependency_check_now_fails(self):
+        claim = "The suite has 2 tests."
+        path = self.prepare_dependency(claim=claim)
+        self.bound(path.name, claim=claim)
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests/test_app.py").write_text(
+            "import unittest\nclass App(unittest.TestCase):\n    def test_one(self): self.fail()\n")
+        commit(self.repo)
+        report = self.audit()
+        self.assertEqual(self.state(report, claim), "failed")
+        self.assertIn("automatic check failed", report["claims"][1]["review_reason"])
+
+    def test_dependency_planted_token_still_blocks(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        (self.repo / "token.txt").write_text(self.token())
+        commit(self.repo)
+        report = check(self.repo, execute=True, reviews=self.reviews)
+        self.assertEqual(self.state(report), "manually verified")
+        self.assertEqual(report["status"], "blocked")
+        self.assertIn("leak-scan:vcs-token", rules(report))
+        self.assertNotIn(self.token(), json.dumps(report))
+
+    def test_dependency_external_attachment_changes(self):
+        path = self.prepare_dependency()
+        self.bound(path.name, attachments=[self.attachment], note="Private note")
+        self.attachment.write_text("changed")
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        self.assertIn("evidence changed", report["claims"][1]["review_reason"])
+        for output in (markdown(report), json.dumps(report)):
+            self.assertNotIn(str(self.attachment), output)
+            self.assertNotIn("Private note", output)
+
+    def refused_dependency(self, path, **kwargs):
+        report = self.approve(dependencies=[path], note="Checked", **kwargs)
+        self.assertIn("review-refused", rules(report))
+        self.assertFalse(self.reviews.exists())
+
+    def test_dependency_refuses_untracked(self):
+        self.prepare()
+        (self.repo / "untracked.txt").touch()
+        self.refused_dependency("untracked.txt")
+
+    def test_dependency_refuses_ignored(self):
+        (self.repo / ".gitignore").write_text("ignored.txt\n")
+        self.prepare()
+        (self.repo / "ignored.txt").touch()
+        self.refused_dependency("ignored.txt")
+
+    def test_dependency_refuses_missing(self):
+        self.prepare()
+        self.refused_dependency("missing.txt")
+
+    def test_dependency_refuses_root(self):
+        self.prepare()
+        self.refused_dependency(".")
+
+    def test_dependency_refuses_outside(self):
+        self.prepare()
+        self.refused_dependency(self.attachment.resolve())
+
+    def test_dependency_refuses_symlink(self):
+        (self.repo / "alias").symlink_to("README.md")
+        self.prepare()
+        self.refused_dependency("alias")
+
+    def test_dependency_refuses_folder_with_symlink(self):
+        (self.repo / "bench").mkdir()
+        (self.repo / "bench/alias").symlink_to("../README.md")
+        self.prepare()
+        self.refused_dependency("bench")
+
+    def create_gitlink(self, name):
+        child = self.repo / name
+        child.mkdir(parents=True)
+        self.assertEqual(git(child, "init", "-q")[0], 0)
+        (child / "data.txt").touch()
+        commit(child)
+        self.prepare()
+        self.assertTrue(git(self.repo, "ls-tree", "HEAD", "--", name)[1].startswith(b"160000 "))
+
+    def test_dependency_refuses_submodule(self):
+        self.create_gitlink("sub")
+        self.refused_dependency("sub")
+
+    def test_dependency_refuses_folder_with_submodule(self):
+        self.create_gitlink("bench/sub")
+        self.refused_dependency("bench")
+
+    def test_dependency_refuses_attachment_overlap(self):
+        path = self.prepare_dependency("bench/data.txt")
+        self.refused_dependency("bench", attachments=[path])
+        self.refused_dependency("bench/data.txt", attachments=[path])
+        alias = self.base / "hardlink.txt"
+        os.link(path, alias)
+        self.refused_dependency("bench/data.txt", attachments=[alias])
+
+    def test_dependency_invalid_record_is_stale(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        original = self.record()
+        for replacement in (
+                dict(original, unknown="field"),
+                dict(original, dependencies=[dict(original["dependencies"][0], mode="120000")]),
+                dict(original, dependencies=original["dependencies"] * 2),
+                dict(original, dependencies=[dict(original["dependencies"][0], path="../outside")]),
+                dict(original, dependencies=[dict(original["dependencies"][0], oid="invalid")]),
+                dict(original, manifests=[dict(original["dependencies"][0])])):
+            with self.subTest(record=replacement):
+                replacement["record_sha256"] = checksum(replacement)
+                self.reviews.write_text(json.dumps({"version": 1, "reviews": [replacement]}))
+                self.assertEqual(self.state(self.audit()), "stale")
+
+    def test_dependency_changed_path_redacted(self):
+        path = self.prepare_dependency(self.token() + ".txt")
+        self.bound(path.name)
+        path.write_text("changed")
+        commit(self.repo)
+        self.assert_dependency_stale("[redacted].txt")
+        self.assertNotIn(self.token(), json.dumps(self.audit()))
+
+
 class CorruptReviewsTests(RepoTest):
     def test_corrupt_reviews_file_is_reported_not_overwritten(self):
         self.create()
