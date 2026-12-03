@@ -10,6 +10,7 @@ import tempfile
 from .common import LIMIT, digest, git, head, dirty, readme, resolve_path
 from .leaks import ASSIGNED, PATTERNS, SECRET_RULES, redact_text
 
+BINDINGS = {"context_sha256", "repository_sha256"}
 FIELDS = {"readme", "claim_sha256", "commit", "tree", "reviewer", "reviewed_at", "note", "evidence", "record_sha256", "dependencies", "manifests"}
 
 
@@ -136,12 +137,13 @@ def hex_hash(value, lengths=(64,)):
 
 
 def record_shape(row):
-    if not isinstance(row, dict) or set(row) != FIELDS:
+    if not isinstance(row, dict) or not FIELDS <= set(row) <= FIELDS | BINDINGS:
         return False
     if not all(isinstance(row[k], str) for k in FIELDS - {"evidence", "dependencies", "manifests"}):
         return False
     evidence = row["evidence"]
     return (row["readme"] in ("README.md", "README.markdown", "readme.md") and hex_hash(row["claim_sha256"])
+            and all(hex_hash(row[k]) for k in BINDINGS & row.keys())
             and isinstance(evidence, list) and all(isinstance(e, dict) and set(e) == {"path", "sha256"}
                                                    and all(isinstance(v, str) for v in e.values()) for e in evidence))
 
@@ -243,11 +245,34 @@ def attachment(path):
     return {"path": str(path.resolve()), "sha256": value}
 
 
-def stale_reason(record, revision, tree, repo):
+def repository_identity(repo):
+    """Bind to the local Git repository, not merely matching committed files."""
+    code, out, _ = git(repo, "rev-parse", "--git-common-dir")
+    if code:
+        return None
+    try:
+        path = (repo / os.fsdecode(out.rstrip(b"\n"))).resolve()
+        info = path.stat()
+        return digest(os.fsencode(str(path)) + b"\0" + str((info.st_dev, info.st_ino)).encode())
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
+def stale_reason(record, revision, tree, repo, context_hash, repository):
+    if record_shape(record) and not (record["note"].strip() or record["evidence"]):
+        return "manual observation missing: note or attachment required"
     if not valid_record(record):
         return "invalid record fields"
     if checksum(record) != record["record_sha256"]:
         return "record checksum changed"
+    if not record.get("context_sha256"):
+        return "claim context binding missing"
+    if record["context_sha256"] != context_hash:
+        return "claim context changed"
+    if not record.get("repository_sha256"):
+        return "repository binding missing"
+    if not repository or record["repository_sha256"] != repository:
+        return "repository binding changed"
     if not tree:
         return "executed clean snapshot required"
     if not record["dependencies"]:
@@ -277,8 +302,8 @@ def stale_reason(record, revision, tree, repo):
     return None
 
 
-def new_record(name, claim_hash, revision, tree, reviewer, note, attachments, dependencies=(), repo=None):
-    if not valid_reviewer(reviewer):
+def new_record(name, claim_hash, revision, tree, reviewer, note, attachments, dependencies=(), repo=None, *, context_hash, repository):
+    if not valid_reviewer(reviewer) or not ((note or "").strip() or attachments) or not hex_hash(context_hash) or not hex_hash(repository):
         raise ValueError
     evidence = [attachment(p) for p in attachments]
     declared, manifests = [], []
@@ -290,7 +315,8 @@ def new_record(name, claim_hash, revision, tree, reviewer, note, attachments, de
             raise ValueError
     row = dict(readme=name, claim_sha256=claim_hash, commit=revision, tree=tree,
                reviewer=reviewer.strip(), reviewed_at=datetime.now(timezone.utc).isoformat(),
-               note=note or "", evidence=evidence, dependencies=declared, manifests=manifests)
+               note=note or "", evidence=evidence, dependencies=declared, manifests=manifests,
+               context_sha256=context_hash, repository_sha256=repository)
     row["record_sha256"] = checksum(row)
     if not valid_record(row):
         raise ValueError

@@ -139,7 +139,11 @@ def markdown(data):
     if data["tool"] == "launch-check":
         blockers = sum(f["severity"] == "blocking" for f in findings)
         first = findings[0]["fix"] if findings else "No fixes needed within the checks performed."
-        lines = ["**Not ready**  " if blockers else "**Ready (no observed blockers)**  ",
+        remaining = len(findings) - blockers
+        verdict = ("Not ready" if blockers else
+                   f"No blockers found ({remaining} unchecked or review finding{'s' if remaining != 1 else ''})"
+                   if remaining else "Ready")
+        lines = ["**" + verdict + "**  ",
                  "Blocking: " + str(blockers) + "  ", "First fix: " + first, "",
                  "| Severity | Count | Finding | Kinds |", "| --- | ---: | --- | --- |"]
         for severity in SEVERITIES:
@@ -192,6 +196,53 @@ def parser(tool, description):
     p.add_argument("repo", nargs="?", default=".", type=Path, help="repository root (default: current directory)")
     p.add_argument("--json", action="store_true", help="emit a structured result instead of text")
     return p
+
+
+def protect_outputs(repo, outputs):
+    """Reject tracked destinations, including resolved paths and inode aliases."""
+    outputs = [Path(p) for p in outputs if p is not None]
+    if not outputs:
+        return
+    code, root, err = git(repo, "rev-parse", "--show-toplevel")
+    if code:
+        # Some artifact commands accept non-Git directories, but do not
+        # mistake an inaccessible or damaged repository for one of those.
+        if code == 128 and b"not a git repository" in err and not (Path(repo) / ".git").exists():
+            return
+        raise ValueError("Cannot verify output paths against tracked files")
+    root = Path(os.fsdecode(root.rstrip(b"\n")))
+    code, names, _ = git(root, "ls-files", "--cached", "-z")
+    if code:
+        raise ValueError("Cannot verify output paths against tracked files")
+    # A staged deletion must not turn a committed file into a report destination.
+    if head(root):
+        code, committed, _ = git(root, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+        if code:
+            raise ValueError("Cannot verify output paths against tracked files")
+        names += committed
+
+    def identities(path):
+        paths = {os.path.abspath(path), os.path.realpath(path)}
+        try:
+            info = path.stat()
+            inode = (info.st_dev, info.st_ino)
+        except OSError:
+            inode = None
+        return paths, inode
+
+    destinations = [identities(path) for path in outputs]
+    for name in set(names.split(b"\0")) - {b""}:
+        paths, inode = identities(root / os.fsdecode(name))
+        if any(paths & aliases or (inode is not None and inode == other)
+               for aliases, other in destinations):
+            raise ValueError("Refusing to overwrite a tracked file or its alias; choose an untracked output path")
+
+
+def guard_outputs(parser, repo, outputs):
+    try:
+        protect_outputs(repo, outputs)
+    except ValueError as exc:
+        parser.error(str(exc))
 
 
 def finish(args, data, report=None):

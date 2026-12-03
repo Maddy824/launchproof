@@ -15,7 +15,9 @@ python3 skills/launch-posts/scripts/launch_posts.py . --evidence /tmp/launch-evi
 Or choose --venue repeatedly by id from [venues.json](references/venues.json).
 The script rejects stale, failed or incomplete proof and only incorporates
 explicitly verified claims and quickstart blocks. It writes launch-plan.md
-with conservative draft shapes, source links and a spaced schedule.
+with conservative draft shapes, source links and a spaced schedule. Use
+--output for another untracked path; tracked files and their symlink or
+hard-link aliases are refused.
 
 Rule dates are unverified until someone checks the linked current rules.
 Confirm the venue's eligibility, flair, posting limits, desired format and

@@ -365,6 +365,8 @@ class ReviewTests(RepoTest):
         row = self.record()
         self.assertEqual(row["claim_sha256"], digest(self.claim.encode()))
         self.assertEqual(row["record_sha256"], checksum(row))
+        self.assertRegex(row["context_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(row["repository_sha256"], manual.repository_identity(self.repo))
         self.assertEqual(row["tree"], git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip())
         self.assertEqual(row["commit"], git(self.repo, "rev-parse", "HEAD")[1].decode().strip())
         self.assertEqual(row["readme"], "README.md")
@@ -505,7 +507,8 @@ class ReviewTests(RepoTest):
             self.assertFalse(self.reviews.exists())
         revision = git(self.repo, "rev-parse", "HEAD")[1].decode().strip()
         tree = git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip()
-        rows = [new_record("README.md", digest(c.encode()), revision, tree, "Fixture", "Checked", []) for c in names]
+        rows = [new_record("README.md", digest(c.encode()), revision, tree, "Fixture", "Checked", [],
+                           context_hash=digest(b"fixture"), repository=manual.repository_identity(self.repo)) for c in names]
         self.reviews.write_text(json.dumps({"version": 1, "reviews": rows}))
         report = self.audit()
         self.assertEqual([self.state(report, c) for c in names], ["failed", "failed", "automatically proven"])
@@ -534,7 +537,8 @@ class ReviewTests(RepoTest):
             self.assertFalse(self.reviews.exists())
         revision = git(self.repo, "rev-parse", "HEAD")[1].decode().strip()
         tree = git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip()
-        records = [new_record("README.md", digest(c.encode()), revision, tree, "Fixture", "Checked", [])
+        records = [new_record("README.md", digest(c.encode()), revision, tree, "Fixture", "Checked", [],
+                           context_hash=digest(b"fixture"), repository=manual.repository_identity(self.repo))
                    for c in claims]
         self.reviews.write_text(json.dumps({"version": 1, "reviews": records}))
         before = self.reviews.read_bytes()
@@ -638,7 +642,8 @@ class ReviewTests(RepoTest):
         tree = git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip()
 
         def save(claim):
-            row = new_record("README.md", digest(claim.encode()), revision, tree, "Fixture", "Checked", [])
+            row = new_record("README.md", digest(claim.encode()), revision, tree, "Fixture", "Checked", [],
+                           context_hash=digest(b"fixture"), repository=manual.repository_identity(self.repo))
             try:
                 manual.save(self.repo.resolve(), self.reviews.resolve(), None, {(row["readme"], row["claim_sha256"]): row})
                 return True
@@ -784,7 +789,8 @@ class ReviewTests(RepoTest):
         self.assertTrue(report["claims"][1]["claim"].endswith('..."'))
         self.prepare(claim + "\n  " + claim + "  ")
         row = new_record("README.md", digest(claim.encode()), git(self.repo, "rev-parse", "HEAD")[1].decode().strip(),
-                         git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip(), "Fixture", "Checked", [])
+                         git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip(), "Fixture", "Checked", [],
+                           context_hash=digest(b"fixture"), repository=manual.repository_identity(self.repo))
         self.reviews.write_text(json.dumps({"version": 1, "reviews": [row]}))
         report = self.audit()
         self.assertEqual([r["state"] for r in report["claims"][1:]], ["stale", "stale"])
@@ -812,6 +818,8 @@ class ReviewTests(RepoTest):
 
 
     def bound(self, *paths, claim=None, **kwargs):
+        if not kwargs.get("attachments"):
+            kwargs.setdefault("note", "Observed")
         report = self.approve(claim, dependencies=paths, **kwargs)
         self.assertEqual(self.state(report, claim), "manually verified")
         return report
@@ -832,6 +840,90 @@ class ReviewTests(RepoTest):
         self.assertIn("tracked items", row["binding"])
         self.assertIn("unverified-claim", rules(report))
 
+    def test_dependency_requires_observation_cli(self):
+        path = self.prepare_dependency()
+        entry = ROOT / "skills/readme-proof/scripts/readme_proof.py"
+        code, _, err = run([sys.executable, "-B", str(entry), str(self.repo), "--run",
+                            "--reviews", str(self.reviews), "--approve", str(self.line()),
+                            "--reviewer", "Fixture", "--depends", path.name])
+        self.assertEqual(code, 2)
+        self.assertIn(b"note or attachment", err)
+        self.assertFalse(self.reviews.exists())
+
+    def test_dependency_requires_observation_api(self):
+        path = self.prepare_dependency()
+        report = self.approve(dependencies=[path.name])
+        self.assertIn("review-refused", rules(report))
+        self.assertEqual(self.state(report), "unverified")
+        self.assertFalse(self.reviews.exists())
+
+    def test_dependency_record_without_observation_is_stale(self):
+        path = self.prepare_dependency()
+        self.approve(dependencies=[path.name], note="Observed")
+        row = self.record()
+        row["note"] = " "
+        row["record_sha256"] = checksum(row)
+        self.reviews.write_text(json.dumps({"version": 1, "reviews": [row]}))
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        self.assertIn("note or attachment", report["claims"][1]["review_reason"])
+
+    def test_dependency_heading_chain_change_is_stale(self):
+        path = self.prepare_dependency(claim="## Experimental features\n### Support\n" + self.claim)
+        self.approve(dependencies=[path.name], note="Observed")
+        readme = self.repo / "README.md"
+        readme.write_text(readme.read_text().replace("Experimental features", "Production ready features"))
+        commit(self.repo)
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        self.assertIn("context", report["claims"][1]["review_reason"])
+
+    def test_dependency_section_text_change_is_stale(self):
+        path = self.prepare_dependency(claim="## Support\nExperimental only.\n" + self.claim)
+        self.approve(dependencies=[path.name], note="Observed")
+        readme = self.repo / "README.md"
+        readme.write_text(readme.read_text().replace("Experimental only.", "Production ready."))
+        commit(self.repo)
+        self.assertEqual(self.state(self.audit()), "stale")
+        self.prepare("Support\n-------\n" + self.claim + "\nExperimental only.")
+        self.bound(path.name)
+        readme.write_text(readme.read_text().replace("Experimental only.", "Production ready."))
+        commit(self.repo)
+        self.assertEqual(self.state(self.audit()), "stale")
+
+    def test_dependency_legacy_record_without_context_is_stale(self):
+        path = self.prepare_dependency()
+        self.approve(dependencies=[path.name], note="Observed")
+        row = self.record()
+        row.pop("context_sha256", None)
+        row["record_sha256"] = checksum(row)
+        self.reviews.write_text(json.dumps({"version": 1, "reviews": [row]}))
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        self.assertIn("context", report["claims"][1]["review_reason"])
+        self.assertEqual(self.state(self.approve(dependencies=[path.name], note="Rechecked")), "manually verified")
+        row = self.record()
+        row.pop("repository_sha256")
+        row["record_sha256"] = checksum(row)
+        self.reviews.write_text(json.dumps({"version": 1, "reviews": [row]}))
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        self.assertIn("repository", report["claims"][1]["review_reason"])
+
+    def test_dependency_approval_cannot_cross_repositories(self):
+        path = self.prepare_dependency()
+        self.approve(dependencies=[path.name], note="Observed")
+        other = self.base / "other"
+        other.mkdir()
+        self.assertEqual(git(other, "init", "-q")[0], 0)
+        (other / "README.md").write_bytes((self.repo / "README.md").read_bytes())
+        (other / path.name).write_bytes(path.read_bytes())
+        commit(other, "Independent project")
+        report = verify(other, execute=True, reviews=self.reviews)
+        self.assertEqual(self.state(report), "stale")
+        self.assertIn("repository", report["claims"][1]["review_reason"])
+        self.assertEqual(self.state(self.audit()), "manually verified")
+
     def test_dependency_unrelated_commit_stays_valid(self):
         path = self.prepare_dependency("bench mark.txt")
         second = self.repo / "input.txt"
@@ -840,7 +932,7 @@ class ReviewTests(RepoTest):
         entry = ROOT / "skills/readme-proof/scripts/readme_proof.py"
         code, out, _ = run([sys.executable, "-B", str(entry), str(self.repo), "--run", "--json",
                             "--reviews", str(self.reviews), "--approve", str(self.line()),
-                            "--reviewer", "Fixture", "--depends", path.name, "--depends", second.name])
+                            "--reviewer", "Fixture", "--note", "Observed", "--depends", path.name, "--depends", second.name])
         self.assertEqual(code, 0)
         self.assertEqual(self.state(json.loads(out)), "manually verified")
         row = self.record()
@@ -938,7 +1030,7 @@ class ReviewTests(RepoTest):
         path = self.prepare_dependency()
         self.bound(path.name)
         readme = self.repo / "README.md"
-        readme.write_text(readme.read_text() + "\nUnrelated prose.\n")
+        readme.write_text(readme.read_text() + "## Other information\nUnrelated prose.\n")
         commit(self.repo)
         self.assertEqual(self.state(self.audit()), "manually verified")
 
@@ -1129,7 +1221,7 @@ class CorruptReviewsTests(RepoTest):
             with self.subTest(option=option):
                 code, out, err = run([sys.executable, "-B", str(proof), str(self.repo), "--json", "--run",
                                       "--reviews", str(valid), "--approve", str(line), "--reviewer", "Fixture",
-                                      option, str(value)])
+                                      option, str(value), "--note", "Observed"])
                 self.assertEqual(code, 1)
                 self.assertNotIn(b"Traceback", err)
                 self.assertIn("review-refused", rules(json.loads(out)))
@@ -1210,6 +1302,71 @@ class MediaTests(RepoTest):
 
 
 class LaunchTests(RepoTest):
+    def test_verdict_counts_review_findings(self):
+        (self.repo / "demo.gif").write_bytes(gif())
+        (self.repo / "LICENSE").write_text("Synthetic licence")
+        self.create(readme_with().replace("A small synthetic application.", "A small synthetic application.\n![Demo](demo.gif)") + "\nWorks in 8 environments.\n")
+        report = check(self.repo)
+        self.assertEqual(report["status"], "review")
+        self.assertIn("readme-proof:execution-required", rules(report))
+        self.assertIn("readme-proof:unverified-claim", rules(report))
+        count = len(report["findings"])
+        self.assertEqual(markdown(report).splitlines()[0].strip(),
+                         f"**No blockers found ({count} unchecked or review findings)**")
+
+    def test_verdict_ready_only_when_no_findings(self):
+        report = {"tool": "launch-check", "findings": []}
+        self.assertEqual(markdown(report).splitlines()[0].strip(), "**Ready**")
+
+    def test_report_output_protects_tracked_paths_and_aliases(self):
+        self.create()
+        original = self.repo / "README.md"
+        before = original.read_bytes()
+        evidence = self.base / "proof.json"
+        evidence.write_text(json.dumps(verify(self.repo, execute=True)))
+        for name, extra in (("readme-proof", []), ("launch-check", []),
+                            ("launch-posts", ["--evidence", str(evidence), "--venue", "hn"])):
+            script = ROOT / "skills" / name / "scripts" / (name.replace("-", "_") + ".py")
+            for kind in ("tracked", "symlink", "hardlink"):
+                with self.subTest(command=name, alias=kind):
+                    alias = self.base / "alias"
+                    if kind == "symlink":
+                        alias.symlink_to(original)
+                    elif kind == "hardlink":
+                        os.link(original, alias)
+                    output = original if kind == "tracked" else alias
+                    try:
+                        code, _, err = run([sys.executable, "-B", str(script), str(self.repo),
+                                            "--output", str(output), *extra])
+                        self.assertEqual(code, 2)
+                        self.assertIn(b"tracked file", err)
+                        self.assertEqual(original.read_bytes(), before)
+                    finally:
+                        original.write_bytes(before)
+                        alias.unlink(missing_ok=True)
+
+    def test_untracked_report_can_be_rewritten(self):
+        self.create()
+        script = ROOT / "skills/readme-proof/scripts/readme_proof.py"
+        output = self.repo / "report.md"
+        for _ in range(2):
+            code, _, _ = run([sys.executable, "-B", str(script), str(self.repo),
+                              "--output", str(output)])
+            self.assertEqual(code, 0)
+            self.assertIn("# readme-proof", output.read_text())
+
+    def test_media_output_rejects_tracked_files(self):
+        for name in ("demo.gif", "card.png"):
+            (self.repo / name).write_bytes(b"Tracked")
+        self.create()
+        for name, options in (("demo-recording", ["--output", "demo.gif"]),
+                              ("social-card", ["--output", "card.png", "--pitch", "Synthetic"])):
+            with self.subTest(command=name):
+                script = ROOT / "skills" / name / "scripts" / (name.replace("-", "_") + ".py")
+                code, _, err = run([sys.executable, "-B", str(script), str(self.repo), *options])
+                self.assertEqual(code, 2)
+                self.assertIn(b"tracked file", err)
+
     def test_fixture_aggregates_failures(self):
         fixture = self.base / "fixture"
         materialize(fixture)

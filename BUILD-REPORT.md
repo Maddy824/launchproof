@@ -32,3 +32,12 @@
 - Social card rendered with the pack's own social-card script (1280x640, about 38 KB). Two fixes found while doing so: a heading line height that overflowed the safe-area check, and Chrome's macOS shutdown watchdog returning a non-zero exit after a complete render (the script now trusts the page verdict and a valid PNG instead).
 - Report quotes now withhold any README line touched by a multi-line sensitive match, including whole private-key blocks; covered by a unit test.
 - Field test on two real repositories: leak-scan found a cloud API key in an old commit and personal home paths in committed docs.
+
+## Version 0.2.0 — manual claim review hardening
+
+- Manual approval requires a nonblank note or attached observation. Declared dependencies still allow approvals to survive unrelated commits; a dependency-only record is stale.
+- The version-one review envelope is retained. New records add context_sha256 (raw heading chain and containing section) and repository_sha256 (local Git common directory identity), both included in record_sha256. Older records missing these bindings go stale; separate repositories cannot reuse approvals.
+- Output destinations are checked against the index and current revision, including symlink and hard-link aliases. Reports, evidence, drafts and media must use untracked destinations.
+- The readiness headline is Not ready with blockers, No blockers found (N unchecked or review findings) with only review items, and Ready with no findings. Counts are grouped findings; blocker rules and readiness exit status are unchanged.
+- Tests first: the new regressions reproduced dependency-only approval, stale context and legacy binding, cross-repository reuse, misleading verdicts and tracked-output overwrites before changes. All eleven regression test methods failed (including parameterized alias cases); the untracked rewrite control passed.
+- Final local acceptance passed on Python 3.10.20 and 3.13.13: 94 unit tests and every acceptance gate on each interpreter. The earlier pass on Python 3.9.6 also succeeded. Hosted CI, Linux and release publication remain unverified; this working diff is uncommitted.

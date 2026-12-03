@@ -3,7 +3,7 @@ import datetime
 import json
 from pathlib import Path
 
-from .common import digest, dirty, finish, head, issue, parser, readme, result
+from .common import digest, dirty, finish, guard_outputs, head, issue, parser, protect_outputs, readme, result
 from .leaks import PATTERNS, scan
 from .proof import parse
 
@@ -82,6 +82,10 @@ def draft(repo, evidence_path, wanted, topics, output):
                   "- Turn recurring questions and reproducible bugs into issues.",
                   "- Keep a private follow-up log only with appropriate consent. Never ask for votes.", ""])
     try:
+        protect_outputs(repo, (output,))
+    except ValueError as exc:
+        return result("launch-posts", [issue("output-path", "blocking", str(exc), "Choose an untracked output path.")])
+    try:
         output.write_text("\n".join(lines), encoding="utf-8")
     except OSError:
         return result("launch-posts", [issue("draft-write", "blocking", "Could not save draft plan", "Choose a writable output path.")])
@@ -96,4 +100,6 @@ def main():
     p.add_argument("--topic", action="append", default=[], help="matching venue topic; repeatable")
     p.add_argument("--output", type=Path)
     a = p.parse_args()
-    return finish(a, draft(a.repo, a.evidence, a.venue, a.topic, a.output or a.repo / "launch-plan.md"))
+    output = a.output or a.repo / "launch-plan.md"
+    guard_outputs(p, a.repo, (output,))
+    return finish(a, draft(a.repo, a.evidence, a.venue, a.topic, output))

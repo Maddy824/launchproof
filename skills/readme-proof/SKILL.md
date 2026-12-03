@@ -47,7 +47,9 @@ Review ordinary prose and URLs manually; the parser is not a semantic fact check
 failed quickstart. Missing proof, including a dirty snapshot, needs review. The JSON evidence binds to the README
 hash and git revision and records observed numeric scalars without leaking
 arbitrary command output. Store it outside the clean working tree and rerun
-after changes. --output writes a Markdown claims report.
+after changes. --output writes a Markdown claims report. Neither --output nor
+--evidence may overwrite a tracked file or its symlink or hard-link alias.
+Existing untracked outputs can be replaced.
 
 For unsupported claims, use --reviews FILE with a private JSON file outside
 the repository. An agent may prepare evidence, but only a person approves;
@@ -58,11 +60,19 @@ person runs:
 python3 skills/readme-proof/scripts/readme_proof.py . --run --reviews /tmp/reviews.json --approve LINE --reviewer NAME --note 'What was checked'
 ```
 
-Replace LINE with the README line number. Supply a note, repeatable --attach
-FILE arguments, repeatable --depends REPO_PATH arguments, or a combination. Attachments must be regular non-symlink files within
+Replace LINE with the README line number. Supply a nonblank --note or one or more --attach
+FILE arguments. Repeatable --depends REPO_PATH arguments may additionally bind
+tracked evidence; dependencies alone are not an observation. Attachments must be regular non-symlink files within
 the proof size limit; their absolute paths and hashes are stored privately.
-The record always binds to the raw stripped claim, README name, attachment
-hashes and record checksum. Without --depends, it also binds to the exact
+The record always binds to the raw stripped claim, README name, heading chain
+and full containing section (including subsections), attachment hashes and
+local Git repository. The private version-one JSON file contains a reviews
+array. Each record stores readme, claim_sha256, context_sha256,
+repository_sha256, commit, tree, reviewer, reviewed_at, note, evidence
+(absolute paths and hashes), dependencies and manifests (path, mode and
+object ID), and record_sha256 (checksum of all other fields). The repository
+hash binds the resolved Git common directory path and its filesystem identity;
+moving or recreating it, or using a separate clone, requires a new review. Without --depends, it also binds to the exact
 commit and tree; notes and attachments alone never survive a new revision.
 
 To bind to tracked evidence instead, pass --depends for each file or folder
@@ -86,7 +96,10 @@ Adding, removing or changing any of these files invalidates the review.
 This list does not discover all build inputs or indirect dependencies.
 Only an executed clean snapshot can use a record. A valid record remains
 unverified when execution is skipped or a clone is unavailable. A changed
-claim, README name, attachment or record makes either mode stale. Duplicate
+claim, README name, heading chain, section text, repository identity,
+attachment or record makes either mode stale. Records without a note or
+attachment, context hash or repository hash are stale, including older
+records; a fresh approval is required. Duplicate
 claims or ambiguous files cannot be approved. Remove obsolete records deliberately.
 The record checksum detects edits, not authentication; the reviewer name is
 unauthenticated. Keep the file private, backed up and under your control.

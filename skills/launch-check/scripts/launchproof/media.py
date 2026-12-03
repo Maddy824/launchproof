@@ -6,7 +6,7 @@ import socket
 import struct
 import tempfile
 
-from .common import clone, env_for, finish, head, issue, parser, result, run, safe_path, tool
+from .common import clone, env_for, finish, guard_outputs, head, issue, parser, protect_outputs, result, run, safe_path, tool
 from .leaks import PATTERNS, scan
 from .proof import parse, verify
 from .common import readme
@@ -180,6 +180,10 @@ def demo(repo, output, tape, execute, timeout):
             raise ValueError
     except ValueError:
         return result("demo-recording", [issue("output-path", "blocking", "Unsafe output path or incorrect extension", "Choose relative .gif and .tape paths within the repository.")])
+    try:
+        protect_outputs(repo, (repo / output, repo / tape))
+    except ValueError as exc:
+        return result("demo-recording", [issue("output-path", "blocking", str(exc), "Choose untracked output paths.")])
     if not execute:
         return result("demo-recording", [issue("execution-required", "blocking", "Trusted quickstart not authorized", "Review commands and rerun with --run.")])
     privacy = scan(repo)
@@ -267,13 +271,17 @@ def demo(repo, output, tape, execute, timeout):
         if not tool("ffmpeg"):
             findings.append(issue("decoder-unavailable", "should fix", "Optional full GIF decoder unavailable", "Open the actual GIF in a viewer."))
         findings.append(issue("visual-review", "should fix", "GIF pixels were not inspected for private text or readability", "Watch the entire actual recording before publishing."))
+        cast_dest = tape_dest.with_suffix(".cast")
+        try:
+            protect_outputs(repo, (repo / output, repo / tape, cast_dest if cast.is_file() else None, dest, tape_dest))
+        except ValueError as exc:
+            return result("demo-recording", [issue("output-path", "blocking", str(exc), "Choose untracked output paths.")])
         dest.parent.mkdir(parents=True, exist_ok=True)
         tape_dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         tape_dest.write_bytes(tape_file.read_bytes())
         artifacts = [{"path": str(dest.relative_to(repo)), **info}, {"path": str(tape_dest.relative_to(repo))}]
         if cast.is_file():
-            cast_dest = tape_dest.with_suffix(".cast")
             cast_dest.write_bytes(cast.read_bytes())
             artifacts.append({"path": str(cast_dest.relative_to(repo))})
         return result("demo-recording", findings, artifacts=artifacts, skipped=False)
@@ -288,6 +296,7 @@ def demo_main():
     a = p.parse_args()
     if a.timeout < 1:
         p.error("timeout must be positive")
+    guard_outputs(p, a.repo, (a.repo / a.output, a.repo / a.tape))
     return finish(a, demo(a.repo, a.output, a.tape, a.run, a.timeout))
 
 
@@ -347,6 +356,10 @@ def social(repo, output, name, pitch, tags, style, timeout):
             raise ValueError
     except ValueError:
         return result("social-card", [issue("card-input", "blocking", "Invalid output path or text exceeds layout budget", "Use a relative PNG path, concise name and pitch, and short tags.")])
+    try:
+        protect_outputs(repo, (repo / output,))
+    except ValueError as exc:
+        return result("social-card", [issue("output-path", "blocking", str(exc), "Choose an untracked output path.")])
     for pattern in PATTERNS.values():
         if any(pattern.search(t) for t in [name, pitch, *tags]):
             return result("social-card", [issue("card-privacy", "blocking", "Card text contains a possible sensitive value", "Remove or review the text before rendering.")])
@@ -386,6 +399,10 @@ def social(repo, output, name, pitch, tags, style, timeout):
                 raise ValueError
         except (ValueError, OSError, struct.error):
             return result("social-card", [issue("card-artifact", "blocking", "PNG dimensions or size did not pass", "Correct rendering settings and rerun.")])
+        try:
+            protect_outputs(repo, (repo / output, dest))
+        except ValueError as exc:
+            return result("social-card", [issue("output-path", "blocking", str(exc), "Choose an untracked output path.")])
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
         return result("social-card", [issue("manual-upload", "should fix", "Card rendered; upload not verified", "Review the card visually and upload it manually in Settings > General > Social preview.")],
@@ -403,4 +420,5 @@ def social_main():
     a = p.parse_args()
     if a.timeout < 1:
         p.error("timeout must be positive")
+    guard_outputs(p, a.repo, (a.repo / a.output,))
     return finish(a, social(a.repo, a.output, a.name or a.repo.resolve().name, a.pitch, a.tag, a.style, a.timeout))

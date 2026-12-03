@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 import re
 
-from .common import LIMIT, dedupe_findings, env_for, finding_kinds, finish, git, head, issue, parser, readme, result, run, safe_path, tool
+from .common import LIMIT, dedupe_findings, env_for, finding_kinds, finish, git, guard_outputs, head, issue, parser, readme, result, run, safe_path, tool
 from .leaks import scan
 from .media import CARD_LIMIT, GIF_LIMIT, gif_info, png_info
 from .proof import parse, verify
@@ -124,12 +124,14 @@ def main():
     if a.timeout < 1:
         p.error("timeout must be positive")
     report = None if a.no_report else a.output or a.repo / "LAUNCH-REPORT.md"
+    guard_outputs(p, a.repo, (report,))
     conflict = outputs_conflict(a.repo, a.reviews, (report,))
     if conflict:
         p.error("report path must differ from reviews and attachments")
     if conflict is None:
         report = None
     data = check(a.repo, a.run, a.timeout, a.remote, a.reviews)
+    guard_outputs(p, a.repo, (report,))
     conflict = outputs_conflict(a.repo, a.reviews, (report,))
     if conflict:
         p.error("report path must differ from reviews and attachments")

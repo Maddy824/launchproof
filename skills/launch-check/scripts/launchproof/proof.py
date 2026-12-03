@@ -1,4 +1,5 @@
 """Fresh-clone quickstart and claim verification."""
+from bisect import bisect_right
 from collections import Counter
 import json
 from pathlib import Path
@@ -10,7 +11,7 @@ from urllib.request import Request, urlopen
 
 from .automatic import FILE_COUNT, LANGUAGE, TEST_COUNT, commands, file_command, test_total, version_check
 from .leaks import redact_text
-from .common import LIMIT, clone, dedupe_findings, digest, dirty, env_for, finish, head, issue, parser, readme, result, run, safe_path
+from .common import LIMIT, clone, dedupe_findings, digest, dirty, env_for, finish, guard_outputs, head, issue, parser, readme, result, run, safe_path
 from . import reviews as manual
 
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
@@ -75,6 +76,41 @@ def parse(text):
     if fence:
         problems.append(current["line"])
     return prose, blocks, contracts, problems
+
+
+def claim_contexts(text, prose, numbers):
+    """Hash the raw heading chain and containing section, including its subsections."""
+    lines = text.splitlines(keepends=True)
+    prose_lines = dict(prose)
+    headings = []
+    for n, line in prose:
+        heading = HEADING.match(line)
+        if heading:
+            headings.append((n, len(heading.group(1)), lines[n - 1]))
+        elif (n > 1 and re.fullmatch(r" {0,3}(?:=+|-+)\s*", line)
+              and n - 1 in prose_lines and not HEADING.match(prose_lines[n - 1])
+              and (not headings or headings[-1][0] < n - 1)):
+            headings.append((n - 1, 1 if line.lstrip().startswith("=") else 2,
+                             "".join(lines[n - 2:n])))
+    starts = [n for n, _, _ in headings]
+    chains, ends, stack = [], [len(lines)] * len(headings), []
+    for i, (n, depth, heading) in enumerate(headings):
+        while stack and headings[stack[-1]][1] >= depth:
+            ends[stack.pop()] = n - 1
+        stack.append(i)
+        chains.append([headings[j][2] for j in stack])
+    cached = {}
+    contexts = {}
+    for n in numbers:
+        i = bisect_right(starts, n) - 1
+        if i not in cached:
+            chain = chains[i] if i >= 0 else []
+            start = starts[i] - 1 if i >= 0 else 0
+            end = ends[i] if i >= 0 else starts[0] - 1 if starts else len(lines)
+            cached[i] = digest(json.dumps([chain, "".join(lines[start:end])],
+                                          ensure_ascii=True, separators=(",", ":")).encode())
+        contexts[n] = cached[i]
+    return contexts
 
 
 def anchor_names(text):
@@ -415,6 +451,8 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                       if row["status"] in ("verified", "wrong") or row.get("state") == "failed")
         eligible = {n: (row, line) for row, n, line in automatic
                     if row["status"] == "cannot check automatically" and "review_reason" not in row}
+        contexts = claim_contexts(text, prose, eligible) if reviews is not None else {}
+        repository = manual.repository_identity(repo) if reviews is not None else None
         review_tree = tree if tree and manual.snapshot_tree(repo, revision, path, content) == tree else None
 
         def ineligible(line, n):
@@ -431,9 +469,10 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                 if ineligible(line, approve):
                     raise ValueError
                 prior = records.get((path.name, hashes[approve - 1]))
-                if prior is not None and not manual.stale_reason(prior, revision, review_tree, repo):
+                if prior is not None and not manual.stale_reason(prior, revision, review_tree, repo, contexts[approve], repository):
                     raise ValueError
-                record = manual.new_record(path.name, hashes[approve - 1], revision, review_tree, reviewer, note, attachments, dependencies, repo)
+                record = manual.new_record(path.name, hashes[approve - 1], revision, review_tree, reviewer, note, attachments, dependencies, repo,
+                                           context_hash=contexts[approve], repository=repository)
                 if any(manual.same_file(e["path"], p) for e in record["evidence"]
                        for p in (review_path, manual.lock_path(review_path))):
                     raise ValueError
@@ -446,7 +485,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                              or (tree and manual.snapshot_tree(repo, revision, path, content) != tree))
         if updated is not None:
             try:
-                if changed or manual.stale_reason(record, revision, review_tree, repo):
+                if changed or manual.stale_reason(record, revision, review_tree, repo, contexts[approve], repository):
                     raise ValueError
                 manual.save(repo, review_path, raw, updated)
                 records = updated
@@ -466,7 +505,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
             if record is None:
                 continue
             reason = ("record changed or removed during verification" if current.get(key) != record else
-                      "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree, repo))
+                      "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree, repo, contexts[n], repository))
             row["binding"] = manual.binding(record)
             if changed or reason:
                 row.update(state="stale", review_reason="source changed during verification" if changed else reason)
@@ -512,16 +551,18 @@ def main():
     a = p.parse_args()
     if a.timeout < 1:
         p.error("timeout must be positive")
-    if a.approve is not None and (not a.run or a.reviews is None or not a.reviewer or not (a.note or a.attach or a.depends)):
-        p.error("approval requires --run, --reviews, --reviewer and a note, attachment or dependency")
+    if a.approve is not None and (not a.run or a.reviews is None or not a.reviewer or not ((a.note or "").strip() or a.attach)):
+        p.error("approval requires --run, --reviews, --reviewer and a note or attachment")
     if a.approve is None and (a.reviewer is not None or a.note is not None or a.attach or a.depends):
         p.error("reviewer, note, attachments and dependencies require --approve")
+    guard_outputs(p, a.repo, (a.evidence, a.output))
     conflict = manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach)
     if conflict:
         p.error("report and evidence paths must differ from reviews and attachments")
     if conflict is None:
         a.evidence = a.output = None
     data = verify(a.repo, a.run, a.timeout, a.check_web, a.reviews, a.approve, a.reviewer, a.note, a.attach, a.depends)
+    guard_outputs(p, a.repo, (a.evidence, a.output))
     conflict = manual.outputs_conflict(a.repo, a.reviews, (a.evidence, a.output), a.attach)
     if conflict:
         p.error("report and evidence paths must differ from reviews and attachments")

@@ -16,6 +16,8 @@ external fonts or images. A compatible installed headless browser measures
 text within the safe area before rendering. It checks the generated PNG
 dimensions and file size; a rendering failure never produces a stand-in.
 Output defaults to assets/social-card.png; use --output for another relative PNG.
+Tracked destinations and their symlink or hard-link aliases are refused. Render
+to an untracked path and review before replacing a tracked card.
 
 Visually review the real card. Upload it by hand in repository Settings >
 General > Social preview; this pack does not have an upload operation.

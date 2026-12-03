@@ -43,7 +43,9 @@ You need Python and git. Download or clone this repository, then choose how to r
 - **Skills:** copy the entire [skills](skills/) directory into your coding agent's skill search location. Keep the sibling folders together; they share a script library.
 - **Command line:** from this repository, run `python3 skills/launch-check/scripts/launch_check.py /path/to/repo --run` against your clean, committed candidate. Omit `--run` to inspect without executing README commands. Read `LAUNCH-REPORT.md` in the target repository for the verdict, findings and fixes.
 
-Each script has `--help` and `--json` options. Optional renderers are not needed for the local audit.
+Each script has `--help` and `--json` options. Optional renderers are not needed for the local audit. Reports, evidence, drafts and generated media refuse tracked destinations, including symlink and hard-link aliases. Choose an untracked path; existing untracked reports may be replaced.
+
+The headline is **Not ready** when blockers exist, **No blockers found (N unchecked or review findings)** when nonblocking findings remain, or **Ready** only when no findings remain. The count is of grouped findings, including skipped execution and unverified claims, not a guarantee of release readiness.
 
 ## What each skill catches
 
@@ -62,7 +64,7 @@ Each script has `--help` and `--json` options. Optional renderers are not needed
 - **Look back, not just at HEAD.** Scan reachable history and the index as well as current files. Group overlapping detections rather than repeating the same secret warning.
 - **Draft only.** Prepare launch posts from verified executable contracts. Never post, sign in, vote, push, or upload anything. Review and publish yourself.
 
-Manual claim reviews can bind to a revision or declared tracked evidence.
+A person can record a manual claim review with a nonblank note or an attachment; declaring dependencies alone is not an observation. Reviews bind to the claim, its README section and heading chain, the local Git repository, and either the exact revision or declared tracked evidence plus tracked manifests and lockfiles. Dependency-bound reviews can survive unrelated commits, but changes to the claim context or bound evidence make them stale. Older records without context or repository bindings are stale and need fresh review. See [README proof](skills/readme-proof/SKILL.md) for the approval command and record format.
 
 ## Limits
 
