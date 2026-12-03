@@ -23,8 +23,15 @@ MEASURE = re.compile(r"\b(?:sub-second|(?:under|less than) (?:a|one) second|(?:r
 LINK = re.compile(r"!?\[[^\]\n]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)|(?:src|href)=[\"']([^\"']+)[\"']", re.I)
 
 
-def contract_comment(line):
-    return re.match(CONTRACT_PREFIX, line) is not None
+def contract_comment(lines, index):
+    line = lines[index].lstrip()
+    if not line.startswith("<!--"):
+        return False
+    prefix = line[4:].lstrip()
+    while not prefix and index + 1 < len(lines):
+        index += 1
+        prefix = lines[index].lstrip()
+    return prefix.startswith("launchproof:")
 
 
 def parse(text):
@@ -32,12 +39,8 @@ def parse(text):
     prose, blocks, contracts, problems = [], [], [], []
     section = []
     fence, current, previous = None, None, None
-    paragraph = []
-
-    def heading(depth, title):
-        section[:] = [x for x in section if x[0] < depth]
-        section.append((depth, bool(re.search(r"\b(?:quick\s*start|getting started|installation|install|usage)\b", title, re.I))))
-    for n, line in enumerate(text.splitlines(), 1):
+    lines = text.splitlines()
+    for n, line in enumerate(lines, 1):
         m = FENCE.match(line)
         if fence:
             if m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not m.group(2).strip():
@@ -47,7 +50,6 @@ def parse(text):
                 current["code"].append(line)
             continue
         if m:
-            paragraph.clear()
             fence = m.group(1)
             lang = m.group(2).strip().split()
             current = {"line": n, "language": lang[0].lower() if lang else "",
@@ -56,7 +58,6 @@ def parse(text):
             continue
         m = CONTRACT.match(line)
         if m:
-            paragraph.clear()
             try:
                 item = json.loads(m.group(1))
                 if set(item) != {"claim", "command", "expect"} or not all(isinstance(v, str) and v for v in item.values()):
@@ -69,23 +70,14 @@ def parse(text):
                 problems.append(n)
             continue
         if line.lstrip().startswith("<!--"):
-            paragraph.clear()
-            if contract_comment(line):
+            if contract_comment(lines, n - 1):
                 problems.append(n)
             continue
         h = HEADING.match(line)
-        underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
         if h:
-            heading(len(h.group(1)), h.group(2))
-            paragraph.clear()
-        elif underline:
-            if paragraph:
-                heading(1 if underline.group(1).startswith("=") else 2, " ".join(paragraph))
-            paragraph.clear()
-        elif line.strip() and not re.match(r"^(?: {4}|\t| {0,3}(?:>|[-+*]\s|\d+[.)]\s))", line):
-            paragraph.append(line.strip())
-        else:
-            paragraph.clear()
+            depth = len(h.group(1))
+            section = [x for x in section if x[0] < depth]
+            section.append((depth, bool(re.search(r"\b(?:quick\s*start|getting started|installation|install|usage)\b", h.group(2), re.I))))
         if line.strip():
             prose.append((n, line))
             previous = (n, line)
@@ -438,7 +430,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
 
         def ineligible(line, n):
             return (line.strip() in _WITHHELD or counts[hashes[n - 1]] != 1
-                    or (n < len(lines) and contract_comment(lines[n])))
+                    or (n < len(lines) and contract_comment(lines, n)))
 
         updated = None
         if approve is not None:

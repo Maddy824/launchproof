@@ -1168,14 +1168,6 @@ class ReviewTests(RepoTest):
         self.assertNotIn(self.token(), json.dumps(self.audit()))
 
 
-    def test_pre_release_multiline_setext_context(self):
-        path = self.prepare_dependency(claim="Experimental\nLinux support\n=============\n\n" + self.claim)
-        self.bound(path.name)
-        readme_path = self.repo / "README.md"
-        readme_path.write_text(readme_path.read_text().replace("Experimental", "Production"))
-        commit(self.repo)
-        self.assertEqual(self.state(self.audit()), "stale")
-
     def test_pre_release_parent_qualification(self):
         path = self.prepare_dependency(claim="# Features\n\nExperimental only.\n\n## Linux\n" + self.claim)
         self.bound(path.name)
@@ -1231,6 +1223,15 @@ class ReviewTests(RepoTest):
                 report = self.approve(note="Observed")
                 self.assertIn("claim-contract", rules(report))
                 self.assertIn("review-refused", rules(report))
+                self.assertFalse(self.reviews.exists())
+
+    def test_multiline_contract_prefix_refuses_review(self):
+        for whitespace in ("\n", " \n\t", "\n\n  "):
+            with self.subTest(whitespace=whitespace):
+                self.prepare(self.claim + "\n<!--" + whitespace + "launchproof: malformed -->")
+                report = self.approve(note="Observed")
+                self.assertTrue({"claim-contract", "review-refused"} <= rules(report))
+                self.assertEqual(self.state(report), "unverified")
                 self.assertFalse(self.reviews.exists())
 
     def test_pre_release_reviews_refuse_git_admin_destination(self):
@@ -1335,15 +1336,44 @@ class PreReleaseTests(RepoTest):
         self.assertIn("output-path", rules(report))
         self.assertEqual(target.read_text(), "Original")
 
-    def test_pre_release_setext_quickstart(self):
-        for underline in ("==========", "----------"):
-            with self.subTest(underline=underline):
-                text = ("Quickstart\n" + underline + "\n\n```sh\ntrue\n```\n\n"
-                        + "Other\n==========\n\n```sh\nfalse\n```\n")
+    def test_unrelated_tracked_symlinks_do_not_block_outputs(self):
+        cycle, broken, target = (self.repo / name for name in ("cycle", "broken", "missing"))
+        cycle.symlink_to(cycle.name)
+        broken.symlink_to(target.name)
+        self.create()
+        output = self.repo / "report.md"
+        script = ROOT / "skills/readme-proof/scripts/readme_proof.py"
+        code, _, err = run([sys.executable, "-B", str(script), str(self.repo), "--output", str(output)])
+        self.assertEqual(code, 0, err.decode())
+        self.assertIn("# readme-proof", output.read_text())
+        for dest in (cycle, broken, target, self.repo / "README.md"):
+            with self.subTest(dest=dest), self.assertRaises(ValueError):
+                protect_outputs(self.repo, (dest,))
+        alias = self.base / "alias"
+        alias.symlink_to(self.repo / "README.md")
+        with self.assertRaises(ValueError):
+            protect_outputs(self.repo, (alias,))
+        self.assertTrue(cycle.is_symlink())
+        self.assertTrue(broken.is_symlink())
+        self.assertFalse(target.exists())
+
+    def test_quickstart_uses_only_atx_headings(self):
+        for title, underline in (("Quickstart", "=========="), ("Quickstart", "----------"),
+                                 ("  Quickstart", "  ----------")):
+            with self.subTest(title=title, underline=underline):
+                text = title + "\n" + underline + "\n\n```sh\nfalse\n```\n\n## Quickstart\n\n"
+                for paragraph in ("Other", "- Install dependencies.\n  Then continue.",
+                                  "1. Install dependencies.\n   Then continue.",
+                                  "- Install dependencies.\nThen continue.",
+                                  "- Install dependencies.\n\n  Then continue."):
+                    text += paragraph + "\n------\n\n```sh\ntrue\n```\n\n"
+                text += "## Other\n\n```sh\nfalse\n```\n"
                 self.create(text)
-                self.assertEqual([b["quickstart"] for b in parse(text)[1]], [True, False])
+                blocks = parse(text)[1]
+                self.assertEqual([b["quickstart"] for b in blocks], [False] + [True] * 5 + [False])
                 report = verify(self.repo, execute=True)
-                self.assertEqual([row["status"] for row in report["steps"]], ["verified"])
+                self.assertEqual([(row["line"], row["status"]) for row in report["steps"]],
+                                 [(b["line"], "verified") for b in blocks[1:-1]])
 
 
 class CorruptReviewsTests(RepoTest):

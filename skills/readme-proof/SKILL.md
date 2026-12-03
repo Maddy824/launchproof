@@ -17,8 +17,9 @@ and preserves shell state across quickstart blocks. It does not isolate
 filesystem access or prevent arbitrary commands from using the network.
 
 Use fenced sh or bash blocks under Quickstart, Getting started, Install, or
-Usage (ATX or Setext headings); elsewhere add the launchproof marker after the
-language to execute a shell block. Provide real commands rather than copied terminal output.
+Usage. Quickstart sections must use a `#` heading (ATX); elsewhere add the
+launchproof marker after the language to execute a shell block. Provide real
+commands rather than copied terminal output.
 Link checks are local by default. Explicit --check-web checks web URLs;
 network or access failures are reported as unconfirmed, not assumed dead.
 

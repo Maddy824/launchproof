@@ -1,5 +1,6 @@
 """Shared, local-first command and report primitives."""
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -288,8 +289,18 @@ def protect_outputs(repo, outputs):
             names += committed
         for name in set(names.split(b"\0")) - {b""}:
             tracked = root / os.fsdecode(name)
-            if (path_identity(tracked) in destinations or
-                    any(os.path.abspath(tracked) == os.path.abspath(p) for p in outputs)):
+            if any(os.path.abspath(tracked) == os.path.abspath(p) for p in outputs):
+                raise ValueError("Refusing to overwrite a tracked file or its alias; choose an untracked output path")
+            try:
+                identity = path_identity(tracked)
+            except ValueError as exc:
+                # Destinations already resolved successfully, so a tracked
+                # symlink cycle cannot alias one. Other failures stay closed.
+                cause = exc.__cause__
+                if isinstance(cause, RuntimeError) or (isinstance(cause, OSError) and cause.errno == errno.ELOOP):
+                    continue
+                raise
+            if identity in destinations:
                 raise ValueError("Refusing to overwrite a tracked file or its alias; choose an untracked output path")
 
 
