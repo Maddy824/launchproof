@@ -273,7 +273,10 @@ def demo(repo, output, tape, execute, timeout):
         findings.append(issue("visual-review", "should fix", "GIF pixels were not inspected for private text or readability", "Watch the entire actual recording before publishing."))
         cast_dest = tape_dest.with_suffix(".cast")
         try:
-            protect_outputs(repo, (repo / output, repo / tape, cast_dest if cast.is_file() else None, dest, tape_dest))
+            protect_outputs(repo, (repo / output, repo / tape))
+            if cast.is_file():
+                safe_path(repo, cast_dest.relative_to(repo))
+            protect_outputs(repo, (dest, tape_dest, cast_dest if cast.is_file() else None))
         except ValueError as exc:
             return result("demo-recording", [issue("output-path", "blocking", str(exc), "Choose untracked output paths.")])
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -400,7 +403,8 @@ def social(repo, output, name, pitch, tags, style, timeout):
         except (ValueError, OSError, struct.error):
             return result("social-card", [issue("card-artifact", "blocking", "PNG dimensions or size did not pass", "Correct rendering settings and rerun.")])
         try:
-            protect_outputs(repo, (repo / output, dest))
+            protect_outputs(repo, (repo / output,))
+            protect_outputs(repo, (dest,))
         except ValueError as exc:
             return result("social-card", [issue("output-path", "blocking", str(exc), "Choose an untracked output path.")])
         dest.parent.mkdir(parents=True, exist_ok=True)

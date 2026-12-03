@@ -62,7 +62,7 @@ def git(repo, *args, timeout=30):
 
 def git_root(repo):
     code, out, _ = git(repo, "rev-parse", "--show-toplevel")
-    return code == 0 and Path(os.fsdecode(out.rstrip(b"\n"))).resolve() == repo.resolve()
+    return code == 0 and same_file(Path(os.fsdecode(out.rstrip(b"\n"))), repo)
 
 
 def head(repo):
@@ -198,44 +198,99 @@ def parser(tool, description):
     return p
 
 
+def path_identity(path):
+    """Identify existing files and new paths through their nearest existing ancestor."""
+    path = resolve_path(path)
+    suffix = []
+    while True:
+        try:
+            info = path.stat()
+            # Be conservative for missing names, whose case sensitivity is unknown.
+            return (info.st_dev, info.st_ino, tuple(reversed(suffix)))
+        except (FileNotFoundError, NotADirectoryError):
+            suffix.append(path.name.casefold())
+            path = path.parent
+        except OSError as exc:
+            raise ValueError("Cannot verify filesystem identity") from exc
+
+
+def same_file(first, second):
+    return path_identity(first) == path_identity(second)
+
+
+def within(root, path):
+    """Compare actual directory identities, even for not-yet-created destinations."""
+    identity = path_identity(root)
+    path = resolve_path(path)
+    return any(path_identity(parent) == identity for parent in (path, *path.parents))
+
+
+def output_root(directory):
+    code, root, err = git(directory, "rev-parse", "--show-toplevel")
+    if not code:
+        return Path(os.fsdecode(root.rstrip(b"\n")))
+    # Artifact commands also accept ordinary non-Git directories.
+    if code == 128 and b"not a git repository" in err and not (directory / ".git").exists():
+        return None
+    raise ValueError("Cannot verify output paths against tracked files or Git administration")
+
+
 def protect_outputs(repo, outputs):
-    """Reject tracked destinations, including resolved paths and inode aliases."""
+    """Reject overlapping outputs, tracked paths and Git administrative paths."""
     outputs = [Path(p) for p in outputs if p is not None]
     if not outputs:
         return
-    code, root, err = git(repo, "rev-parse", "--show-toplevel")
-    if code:
-        # Some artifact commands accept non-Git directories, but do not
-        # mistake an inaccessible or damaged repository for one of those.
-        if code == 128 and b"not a git repository" in err and not (Path(repo) / ".git").exists():
-            return
-        raise ValueError("Cannot verify output paths against tracked files")
-    root = Path(os.fsdecode(root.rstrip(b"\n")))
-    code, names, _ = git(root, "ls-files", "--cached", "-z")
-    if code:
-        raise ValueError("Cannot verify output paths against tracked files")
-    # A staged deletion must not turn a committed file into a report destination.
-    if head(root):
-        code, committed, _ = git(root, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+    destinations = [path_identity(path) for path in outputs]
+    if len(set(destinations)) != len(destinations):
+        raise ValueError("Output destinations must be distinct files")
+
+    # An inode with multiple names may belong to an unrelated checkout or
+    # Git administration; we cannot discover every hard-link name.
+    for output in outputs:
+        try:
+            if output.is_file() and output.stat().st_nlink > 1:
+                raise ValueError("Refusing to overwrite a multiply linked file; it may alias a tracked file or Git administration")
+        except OSError as exc:
+            raise ValueError("Cannot verify output file identity") from exc
+
+    roots = {}
+    root = output_root(Path(repo))
+    if root is not None:
+        roots[path_identity(root)] = root
+    for output in outputs:
+        # Inspect both the requested path and the resolved target of any symlinks.
+        for path in (Path(os.path.abspath(output)), resolve_path(output)):
+            if any(part.casefold() == ".git" for part in path.parts):
+                raise ValueError("Refusing to overwrite Git administrative files")
+            directory = path.parent
+            while not directory.is_dir():
+                directory = directory.parent
+            root = output_root(directory)
+            if root is not None:
+                roots[path_identity(root)] = root
+
+    for root in roots.values():
+        for option in ("--absolute-git-dir", "--git-common-dir"):
+            code, out, _ = git(root, "rev-parse", option)
+            if code:
+                raise ValueError("Cannot verify Git administrative paths")
+            admin = root / os.fsdecode(out.rstrip(b"\n"))
+            if any(within(admin, output) for output in outputs):
+                raise ValueError("Refusing to overwrite Git administrative files")
+        code, names, _ = git(root, "ls-files", "--cached", "-z")
         if code:
             raise ValueError("Cannot verify output paths against tracked files")
-        names += committed
-
-    def identities(path):
-        paths = {os.path.abspath(path), os.path.realpath(path)}
-        try:
-            info = path.stat()
-            inode = (info.st_dev, info.st_ino)
-        except OSError:
-            inode = None
-        return paths, inode
-
-    destinations = [identities(path) for path in outputs]
-    for name in set(names.split(b"\0")) - {b""}:
-        paths, inode = identities(root / os.fsdecode(name))
-        if any(paths & aliases or (inode is not None and inode == other)
-               for aliases, other in destinations):
-            raise ValueError("Refusing to overwrite a tracked file or its alias; choose an untracked output path")
+        # A staged deletion must not turn a committed file into a report destination.
+        if head(root):
+            code, committed, _ = git(root, "ls-tree", "-r", "--name-only", "-z", "HEAD")
+            if code:
+                raise ValueError("Cannot verify output paths against tracked files")
+            names += committed
+        for name in set(names.split(b"\0")) - {b""}:
+            tracked = root / os.fsdecode(name)
+            if (path_identity(tracked) in destinations or
+                    any(os.path.abspath(tracked) == os.path.abspath(p) for p in outputs)):
+                raise ValueError("Refusing to overwrite a tracked file or its alias; choose an untracked output path")
 
 
 def guard_outputs(parser, repo, outputs):
@@ -258,10 +313,18 @@ def finish(args, data, report=None):
 
 
 def readme(repo):
-    for name in ("README.md", "README.markdown", "readme.md"):
-        path = repo / name
-        if path.is_file() and not path.is_symlink():
-            return path
+    if not repo.is_dir():
+        return None
+    preferred = ("README.md", "README.markdown", "readme.md")
+    # Git object lookups require exact spelling, even on case-insensitive disks.
+    code, names, _ = git(repo, "ls-tree", "--name-only", "-z", "HEAD")
+    committed = set(os.fsdecode(names).split("\0")) if code == 0 else set()
+    actual = {path.name for path in repo.iterdir()}
+    for names in (committed, actual):
+        for name in preferred:
+            path = repo / name
+            if name in names and path.is_file() and not path.is_symlink():
+                return path
     return None
 
 

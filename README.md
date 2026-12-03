@@ -64,7 +64,7 @@ The headline is **Not ready** when blockers exist, **No blockers found (N unchec
 - **Look back, not just at HEAD.** Scan reachable history and the index as well as current files. Group overlapping detections rather than repeating the same secret warning.
 - **Draft only.** Prepare launch posts from verified executable contracts. Never post, sign in, vote, push, or upload anything. Review and publish yourself.
 
-A person can record a manual claim review with a nonblank note or an attachment; declaring dependencies alone is not an observation. Reviews bind to the claim, its README section and heading chain, the local Git repository, and either the exact revision or declared tracked evidence plus tracked manifests and lockfiles. Dependency-bound reviews can survive unrelated commits, but changes to the claim context or bound evidence make them stale. Older records without context or repository bindings are stale and need fresh review. See [README proof](skills/readme-proof/SKILL.md) for the approval command and record format.
+A person can record a manual claim review with a nonblank note or an attachment; declaring dependencies alone is not an observation. Reviews bind to the claim, the entire README content, the local Git repository, and either the exact revision or declared tracked evidence plus tracked manifests and lockfiles. Dependency-bound reviews can survive unrelated commits, but any README edit or change to bound evidence makes them stale. Older section-bound records and records without context or repository bindings are stale and need fresh review. See [README proof](skills/readme-proof/SKILL.md) for the approval command and record format.
 
 ## Limits
 

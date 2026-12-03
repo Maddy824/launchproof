@@ -7,7 +7,7 @@ import re
 import stat
 import tempfile
 
-from .common import LIMIT, digest, git, head, dirty, readme, resolve_path
+from .common import LIMIT, digest, git, head, dirty, readme, resolve_path, same_file, within, protect_outputs
 from .leaks import ASSIGNED, PATTERNS, SECRET_RULES, redact_text
 
 BINDINGS = {"context_sha256", "repository_sha256"}
@@ -189,16 +189,9 @@ def regular_bytes(path):
 
 def outside(repo, path):
     path = resolve_path(path)
-    if path == repo or repo in path.parents:
+    if within(repo, path):
         raise ValueError
     return path
-
-
-def same_file(first, second):
-    try:
-        return Path(first).resolve() == Path(second).resolve() or os.path.samefile(first, second)
-    except (OSError, ValueError, RuntimeError):
-        return False
 
 
 def load(repo, path):
@@ -247,7 +240,7 @@ def attachment(path):
 
 def repository_identity(repo):
     """Bind to the local Git repository, not merely matching committed files."""
-    code, out, _ = git(repo, "rev-parse", "--git-common-dir")
+    code, out, _ = git(repo, "rev-parse", "--path-format=absolute", "--git-common-dir")
     if code:
         return None
     try:
@@ -342,12 +335,17 @@ def outputs_conflict(repo, reviews, outputs, attachments=()):
         protected.extend(e["path"] for r in records.values() if record_shape(r) for e in r["evidence"])
     except (OSError, ValueError, RuntimeError):
         pass  # verification reports the unsafe or corrupt file; only protect it here
-    return any(same_file(output, source) for output in outputs for source in protected)
+    try:
+        return any(same_file(output, source) for output in outputs for source in protected)
+    except (OSError, ValueError, RuntimeError):
+        return None
 
 
 def save(repo, path, raw, records):
     import fcntl
 
+    outside(repo, path)
+    protect_outputs(repo, (path, lock_path(path)))
     data = (json.dumps({"version": 1, "reviews": list(records.values())}, indent=2) + "\n").encode()
     if len(data) > LIMIT:
         raise ValueError

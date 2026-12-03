@@ -17,8 +17,8 @@ and preserves shell state across quickstart blocks. It does not isolate
 filesystem access or prevent arbitrary commands from using the network.
 
 Use fenced sh or bash blocks under Quickstart, Getting started, Install, or
-Usage; elsewhere add the launchproof marker after the language to execute a
-shell block. Provide real commands rather than copied terminal output.
+Usage (ATX or Setext headings); elsewhere add the launchproof marker after the
+language to execute a shell block. Provide real commands rather than copied terminal output.
 Link checks are local by default. Explicit --check-web checks web URLs;
 network or access failures are reported as unconfirmed, not assumed dead.
 
@@ -48,8 +48,9 @@ failed quickstart. Missing proof, including a dirty snapshot, needs review. The 
 hash and git revision and records observed numeric scalars without leaking
 arbitrary command output. Store it outside the clean working tree and rerun
 after changes. --output writes a Markdown claims report. Neither --output nor
---evidence may overwrite a tracked file or its symlink or hard-link alias.
-Existing untracked outputs can be replaced.
+--evidence may overwrite a tracked file (including in another checkout),
+its alias, or Git administrative files. The two destinations must be distinct.
+Existing untracked outputs can be replaced; multiply linked files are refused.
 
 For unsupported claims, use --reviews FILE with a private JSON file outside
 the repository. An agent may prepare evidence, but only a person approves;
@@ -64,14 +65,13 @@ Replace LINE with the README line number. Supply a nonblank --note or one or mor
 FILE arguments. Repeatable --depends REPO_PATH arguments may additionally bind
 tracked evidence; dependencies alone are not an observation. Attachments must be regular non-symlink files within
 the proof size limit; their absolute paths and hashes are stored privately.
-The record always binds to the raw stripped claim, README name, heading chain
-and full containing section (including subsections), attachment hashes and
-local Git repository. The private version-one JSON file contains a reviews
+The record always binds to the raw stripped claim, README name, the SHA-256
+of the entire README's raw bytes, attachment hashes and the local Git repository. The private version-one JSON file contains a reviews
 array. Each record stores readme, claim_sha256, context_sha256,
 repository_sha256, commit, tree, reviewer, reviewed_at, note, evidence
 (absolute paths and hashes), dependencies and manifests (path, mode and
 object ID), and record_sha256 (checksum of all other fields). The repository
-hash binds the resolved Git common directory path and its filesystem identity;
+hash binds the resolved Git-reported absolute common directory path and its filesystem identity;
 moving or recreating it, or using a separate clone, requires a new review. Without --depends, it also binds to the exact
 commit and tree; notes and attachments alone never survive a new revision.
 
@@ -95,11 +95,10 @@ any depth, by exact basename:
 Adding, removing or changing any of these files invalidates the review.
 This list does not discover all build inputs or indirect dependencies.
 Only an executed clean snapshot can use a record. A valid record remains
-unverified when execution is skipped or a clone is unavailable. A changed
-claim, README name, heading chain, section text, repository identity,
+unverified when execution is skipped or a clone is unavailable. Any change to the claim, README name or bytes, repository identity,
 attachment or record makes either mode stale. Records without a note or
-attachment, context hash or repository hash are stale, including older
-records; a fresh approval is required. Duplicate
+attachment, context hash or repository hash are stale. Older section-bound
+records are also stale; a fresh approval is required. Duplicate
 claims or ambiguous files cannot be approved. Remove obsolete records deliberately.
 The record checksum detects edits, not authentication; the reviewer name is
 unauthenticated. Keep the file private, backed up and under your control.

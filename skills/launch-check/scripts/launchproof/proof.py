@@ -1,5 +1,4 @@
 """Fresh-clone quickstart and claim verification."""
-from bisect import bisect_right
 from collections import Counter
 import json
 from pathlib import Path
@@ -16,7 +15,8 @@ from . import reviews as manual
 
 FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})(.*)$")
 HEADING = re.compile(r"^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$")
-CONTRACT = re.compile(r"^\s*<!--\s*launchproof:\s*(\{.*\})\s*-->\s*$")
+CONTRACT_PREFIX = r"^\s*<!--\s*launchproof:"
+CONTRACT = re.compile(CONTRACT_PREFIX + r"\s*(\{.*\})\s*-->\s*$")
 SHELL = {"sh", "bash", "shell"}
 NUMBER = re.compile(r"(?<![\w./#])(?:\d+(?:\.\d+)*\s*(?:%|ms|seconds?|minutes?|tests?|files?|MB|KB|GB|x\b)|\d+(?:\.\d+)+|\d+)(?!\w)", re.I)
 MEASURE = re.compile(r"\b(?:sub-second|(?:under|less than) (?:a|one) second|(?:runs|works) on (?:Linux|macOS|Windows)|supports? (?:Linux|macOS|Windows)|compatible with)\b", re.I)
@@ -24,7 +24,7 @@ LINK = re.compile(r"!?\[[^\]\n]*\]\(\s*(<[^>]+>|[^\s)]+)(?:\s+[^)]*)?\)|(?:src|h
 
 
 def contract_comment(line):
-    return CONTRACT.match(line) or line.lstrip().startswith("<!-- launchproof:")
+    return re.match(CONTRACT_PREFIX, line) is not None
 
 
 def parse(text):
@@ -32,6 +32,11 @@ def parse(text):
     prose, blocks, contracts, problems = [], [], [], []
     section = []
     fence, current, previous = None, None, None
+    paragraph = []
+
+    def heading(depth, title):
+        section[:] = [x for x in section if x[0] < depth]
+        section.append((depth, bool(re.search(r"\b(?:quick\s*start|getting started|installation|install|usage)\b", title, re.I))))
     for n, line in enumerate(text.splitlines(), 1):
         m = FENCE.match(line)
         if fence:
@@ -42,6 +47,7 @@ def parse(text):
                 current["code"].append(line)
             continue
         if m:
+            paragraph.clear()
             fence = m.group(1)
             lang = m.group(2).strip().split()
             current = {"line": n, "language": lang[0].lower() if lang else "",
@@ -50,6 +56,7 @@ def parse(text):
             continue
         m = CONTRACT.match(line)
         if m:
+            paragraph.clear()
             try:
                 item = json.loads(m.group(1))
                 if set(item) != {"claim", "command", "expect"} or not all(isinstance(v, str) and v for v in item.values()):
@@ -62,55 +69,29 @@ def parse(text):
                 problems.append(n)
             continue
         if line.lstrip().startswith("<!--"):
+            paragraph.clear()
             if contract_comment(line):
                 problems.append(n)
             continue
         h = HEADING.match(line)
+        underline = re.fullmatch(r" {0,3}(=+|-+)[ \t]*", line)
         if h:
-            depth = len(h.group(1))
-            section = [x for x in section if x[0] < depth]
-            section.append((depth, bool(re.search(r"\b(?:quick\s*start|getting started|installation|install|usage)\b", h.group(2), re.I))))
+            heading(len(h.group(1)), h.group(2))
+            paragraph.clear()
+        elif underline:
+            if paragraph:
+                heading(1 if underline.group(1).startswith("=") else 2, " ".join(paragraph))
+            paragraph.clear()
+        elif line.strip() and not re.match(r"^(?: {4}|\t| {0,3}(?:>|[-+*]\s|\d+[.)]\s))", line):
+            paragraph.append(line.strip())
+        else:
+            paragraph.clear()
         if line.strip():
             prose.append((n, line))
             previous = (n, line)
     if fence:
         problems.append(current["line"])
     return prose, blocks, contracts, problems
-
-
-def claim_contexts(text, prose, numbers):
-    """Hash the raw heading chain and containing section, including its subsections."""
-    lines = text.splitlines(keepends=True)
-    prose_lines = dict(prose)
-    headings = []
-    for n, line in prose:
-        heading = HEADING.match(line)
-        if heading:
-            headings.append((n, len(heading.group(1)), lines[n - 1]))
-        elif (n > 1 and re.fullmatch(r" {0,3}(?:=+|-+)\s*", line)
-              and n - 1 in prose_lines and not HEADING.match(prose_lines[n - 1])
-              and (not headings or headings[-1][0] < n - 1)):
-            headings.append((n - 1, 1 if line.lstrip().startswith("=") else 2,
-                             "".join(lines[n - 2:n])))
-    starts = [n for n, _, _ in headings]
-    chains, ends, stack = [], [len(lines)] * len(headings), []
-    for i, (n, depth, heading) in enumerate(headings):
-        while stack and headings[stack[-1]][1] >= depth:
-            ends[stack.pop()] = n - 1
-        stack.append(i)
-        chains.append([headings[j][2] for j in stack])
-    cached = {}
-    contexts = {}
-    for n in numbers:
-        i = bisect_right(starts, n) - 1
-        if i not in cached:
-            chain = chains[i] if i >= 0 else []
-            start = starts[i] - 1 if i >= 0 else 0
-            end = ends[i] if i >= 0 else starts[0] - 1 if starts else len(lines)
-            cached[i] = digest(json.dumps([chain, "".join(lines[start:end])],
-                                          ensure_ascii=True, separators=(",", ":")).encode())
-        contexts[n] = cached[i]
-    return contexts
 
 
 def anchor_names(text):
@@ -451,7 +432,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                       if row["status"] in ("verified", "wrong") or row.get("state") == "failed")
         eligible = {n: (row, line) for row, n, line in automatic
                     if row["status"] == "cannot check automatically" and "review_reason" not in row}
-        contexts = claim_contexts(text, prose, eligible) if reviews is not None else {}
+        context_hash = digest(content) if reviews is not None else None
         repository = manual.repository_identity(repo) if reviews is not None else None
         review_tree = tree if tree and manual.snapshot_tree(repo, revision, path, content) == tree else None
 
@@ -469,10 +450,10 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                 if ineligible(line, approve):
                     raise ValueError
                 prior = records.get((path.name, hashes[approve - 1]))
-                if prior is not None and not manual.stale_reason(prior, revision, review_tree, repo, contexts[approve], repository):
+                if prior is not None and not manual.stale_reason(prior, revision, review_tree, repo, context_hash, repository):
                     raise ValueError
                 record = manual.new_record(path.name, hashes[approve - 1], revision, review_tree, reviewer, note, attachments, dependencies, repo,
-                                           context_hash=contexts[approve], repository=repository)
+                                           context_hash=context_hash, repository=repository)
                 if any(manual.same_file(e["path"], p) for e in record["evidence"]
                        for p in (review_path, manual.lock_path(review_path))):
                     raise ValueError
@@ -485,7 +466,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
                              or (tree and manual.snapshot_tree(repo, revision, path, content) != tree))
         if updated is not None:
             try:
-                if changed or manual.stale_reason(record, revision, review_tree, repo, contexts[approve], repository):
+                if changed or manual.stale_reason(record, revision, review_tree, repo, context_hash, repository):
                     raise ValueError
                 manual.save(repo, review_path, raw, updated)
                 records = updated
@@ -505,7 +486,7 @@ def verify(repo, execute=False, timeout=45, check_web=False, reviews=None,
             if record is None:
                 continue
             reason = ("record changed or removed during verification" if current.get(key) != record else
-                      "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree, repo, contexts[n], repository))
+                      "ambiguous or ineligible claim" if ineligible(line, n) else manual.stale_reason(record, revision, review_tree, repo, context_hash, repository))
             row["binding"] = manual.binding(record)
             if changed or reason:
                 row.update(state="stale", review_reason="source changed during verification" if changed else reason)

@@ -17,7 +17,8 @@ asciinema and agg pair is a fallback. No placeholder replaces a failed render.
 By default the relative outputs are assets/demo.gif and assets/demo.tape.
 Choose untracked relative paths with --output and --tape. Tracked files
 and their symlink or hard-link aliases are refused, including the cast output
-when one is generated. Review the new recording before replacing tracked media.
+when one is generated. Git administrative paths are refused, and generated
+artifacts must have distinct destinations. Multiply linked outputs are refused. Review the new recording before replacing tracked media.
 
 Review the resulting clip from beginning to end before adding the README
 image: font size, timing, usernames, paths, secret values and output.

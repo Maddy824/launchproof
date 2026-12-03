@@ -18,7 +18,7 @@ sys.path.insert(0, str(ROOT / "skills/launch-check/scripts"))
 sys.path.insert(0, str(ROOT / "examples"))
 from launchproof.check import check
 from launchproof.automatic import file_command, test_command, test_total
-from launchproof.common import digest, finding_kinds, git, markdown, run, safe_path
+from launchproof.common import digest, finding_kinds, git, head, markdown, protect_outputs, readme, run, safe_path
 from launchproof.leaks import scan
 from launchproof.media import card_html, demo, gif_info, make_tape, png_info, social
 from launchproof.posts import draft
@@ -365,7 +365,7 @@ class ReviewTests(RepoTest):
         row = self.record()
         self.assertEqual(row["claim_sha256"], digest(self.claim.encode()))
         self.assertEqual(row["record_sha256"], checksum(row))
-        self.assertRegex(row["context_sha256"], r"^[0-9a-f]{64}$")
+        self.assertEqual(row["context_sha256"], digest((self.repo / "README.md").read_bytes()))
         self.assertEqual(row["repository_sha256"], manual.repository_identity(self.repo))
         self.assertEqual(row["tree"], git(self.repo, "rev-parse", "HEAD^{tree}")[1].decode().strip())
         self.assertEqual(row["commit"], git(self.repo, "rev-parse", "HEAD")[1].decode().strip())
@@ -1026,13 +1026,15 @@ class ReviewTests(RepoTest):
         self.assertEqual(self.state(report), "stale")
         self.assertEqual(report["claims"][1]["binding"], "revision")
 
-    def test_dependency_readme_edited_elsewhere_stays_valid(self):
+    def test_dependency_readme_edited_elsewhere_is_stale(self):
         path = self.prepare_dependency()
         self.bound(path.name)
         readme = self.repo / "README.md"
         readme.write_text(readme.read_text() + "## Other information\nUnrelated prose.\n")
         commit(self.repo)
-        self.assertEqual(self.state(self.audit()), "manually verified")
+        report = self.audit()
+        self.assertEqual(self.state(report), "stale")
+        self.assertIn("context", report["claims"][1]["review_reason"])
 
     def test_dependency_claim_edited_is_stale(self):
         path = self.prepare_dependency()
@@ -1166,6 +1168,184 @@ class ReviewTests(RepoTest):
         self.assertNotIn(self.token(), json.dumps(self.audit()))
 
 
+    def test_pre_release_multiline_setext_context(self):
+        path = self.prepare_dependency(claim="Experimental\nLinux support\n=============\n\n" + self.claim)
+        self.bound(path.name)
+        readme_path = self.repo / "README.md"
+        readme_path.write_text(readme_path.read_text().replace("Experimental", "Production"))
+        commit(self.repo)
+        self.assertEqual(self.state(self.audit()), "stale")
+
+    def test_pre_release_parent_qualification(self):
+        path = self.prepare_dependency(claim="# Features\n\nExperimental only.\n\n## Linux\n" + self.claim)
+        self.bound(path.name)
+        readme_path = self.repo / "README.md"
+        readme_path.write_text(readme_path.read_text().replace("Experimental only.", "Production ready."))
+        commit(self.repo)
+        self.assertEqual(self.state(self.audit()), "stale")
+
+    def test_pre_release_case_alias_review_boundary(self):
+        alias = self.repo.with_name(self.repo.name.upper())
+        if not alias.exists():
+            alias.mkdir()
+            self.assertFalse(os.path.samefile(alias, self.repo))
+            self.assertEqual(manual.outside(self.repo.resolve(), alias / "reviews.json"),
+                             (alias / "reviews.json").resolve())
+            return
+        self.assertTrue(os.path.samefile(alias, self.repo))
+        for target in (alias / "reviews.json", alias / "new" / "reviews.json"):
+            with self.subTest(target=target.name), self.assertRaises(ValueError):
+                manual.outside(self.repo.resolve(), target)
+
+    def test_pre_release_case_alias_repository(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        alias = self.repo.with_name(self.repo.name.upper())
+        if not alias.exists():
+            self.skipTest("Case-sensitive filesystem")
+        self.assertEqual(head(alias), head(self.repo))
+        self.assertEqual(manual.repository_identity(alias), manual.repository_identity(self.repo))
+        self.assertEqual(self.state(verify(alias, execute=True, reviews=self.reviews)), "manually verified")
+
+    def test_pre_release_linked_worktree_repository_identity(self):
+        path = self.prepare_dependency()
+        self.bound(path.name)
+        worktree = self.base / "worktree"
+        self.assertEqual(git(self.repo, "worktree", "add", "--detach", str(worktree))[0], 0)
+        self.assertEqual(manual.repository_identity(worktree), manual.repository_identity(self.repo))
+        self.assertEqual(self.state(verify(worktree, execute=True, reviews=self.reviews)), "manually verified")
+
+    def test_pre_release_lowercase_readme(self):
+        (self.repo / "readme.md").write_text(readme_with() + "\n" + self.claim + "\n")
+        commit(self.repo)
+        self.assertEqual(readme(self.repo).name, "readme.md")
+        line = (self.repo / "readme.md").read_text().splitlines().index(self.claim) + 1
+        report = self.audit(approve=line, reviewer="Fixture", note="Observed")
+        self.assertEqual(report["claims"][-1]["state"], "manually verified")
+        self.assertEqual(self.record()["readme"], "readme.md")
+
+    def test_pre_release_malformed_contract_whitespace(self):
+        for whitespace in ("  ", "\t", ""):
+            with self.subTest(whitespace=whitespace):
+                self.prepare(self.claim + "\n<!--" + whitespace + "launchproof: malformed -->")
+                report = self.approve(note="Observed")
+                self.assertIn("claim-contract", rules(report))
+                self.assertIn("review-refused", rules(report))
+                self.assertFalse(self.reviews.exists())
+
+    def test_pre_release_reviews_refuse_git_admin_destination(self):
+        self.prepare()
+        other = self.base / "other"
+        other.mkdir()
+        self.assertEqual(git(other, "init", "-q")[0], 0)
+        self.reviews = other / ".git/reviews.json"
+        self.assertIn("review-refused", rules(self.approve(note="Observed")))
+        self.assertFalse(self.reviews.exists())
+        self.assertFalse(manual.lock_path(self.reviews).exists())
+
+    def test_pre_release_evidence_report_overlap(self):
+        self.prepare()
+        output = self.base / "report"
+        alias = self.base / "alias"
+        output.write_text("Original")
+        os.link(output, alias)
+        script = ROOT / "skills/readme-proof/scripts/readme_proof.py"
+        for other in (output, alias, self.base / "." / output.name):
+            with self.subTest(other=other):
+                code, _, _ = run([sys.executable, "-B", str(script), str(self.repo),
+                                  "--output", str(output), "--evidence", str(other),
+                                  "--reviews", str(self.reviews), "--run",
+                                  "--approve", str(self.line()), "--reviewer", "Fixture",
+                                  "--note", "Observed"])
+                self.assertEqual(code, 2)
+                self.assertEqual(output.read_text(), "Original")
+                self.assertFalse(self.reviews.exists())
+
+
+class PreReleaseTests(RepoTest):
+    def test_pre_release_git_administrative_paths(self):
+        self.create()
+        worktree = self.base / "worktree"
+        self.assertEqual(git(self.repo, "worktree", "add", "--detach", str(worktree))[0], 0)
+        for dest in (self.repo / ".git/config", self.repo / ".git/new/report",
+                     worktree / ".git", self.repo / ".git/worktrees" / worktree.name / "HEAD"):
+            with self.subTest(dest=dest), self.assertRaises(ValueError):
+                protect_outputs(self.repo, (dest,))
+
+    def test_pre_release_other_checkout_and_nested_gitlink(self):
+        self.create()
+        for other in (self.base / "other", self.repo / "nested"):
+            other.mkdir()
+            self.assertEqual(git(other, "init", "-q")[0], 0)
+            dest = other / "tracked.txt"
+            dest.write_text("Original")
+            commit(other)
+            for output in (dest, other / ".git/config"):
+                with self.subTest(output=output), self.assertRaises(ValueError):
+                    protect_outputs(self.repo, (output,))
+            self.assertEqual(dest.read_text(), "Original")
+            protect_outputs(self.repo, (other / "untracked.txt",))
+
+    def test_pre_release_external_hardlink_to_other_checkout(self):
+        self.create()
+        other = self.base / "other"
+        other.mkdir()
+        self.assertEqual(git(other, "init", "-q")[0], 0)
+        target = other / "tracked"
+        target.write_text("Original")
+        commit(other)
+        for source in (target, other / ".git/config"):
+            alias = self.base / "alias"
+            os.link(source, alias)
+            try:
+                with self.assertRaises(ValueError):
+                    protect_outputs(self.repo, (alias,))
+            finally:
+                alias.unlink()
+
+    def test_pre_release_separate_git_directory(self):
+        self.create()
+        other, metadata = self.base / "other", self.base / "metadata"
+        other.mkdir()
+        self.assertEqual(git(other, "init", "-q", "--separate-git-dir", str(metadata))[0], 0)
+        for output in (other / ".git", metadata / "config", metadata / "objects/new/report"):
+            with self.subTest(output=output), self.assertRaises(ValueError):
+                protect_outputs(self.repo, (output,))
+
+    def test_pre_release_missing_output_aliases(self):
+        self.create()
+        parent = self.base / "reports"
+        parent.mkdir()
+        alias = self.base / "alias"
+        alias.symlink_to(parent, target_is_directory=True)
+        with self.assertRaises(ValueError):
+            protect_outputs(self.repo, (parent / "new", alias / "new"))
+        case_alias = parent.with_name(parent.name.upper())
+        if case_alias.exists():
+            with self.assertRaises(ValueError):
+                protect_outputs(self.repo, (parent / "new", case_alias / "NEW"))
+        self.assertFalse((parent / "new").exists())
+
+    def test_pre_release_media_output_aliases(self):
+        self.create()
+        target, alias = self.repo / "demo.gif", self.repo / "demo.tape"
+        target.write_text("Original")
+        os.link(target, alias)
+        report = demo(self.repo, target.name, alias.name, False, 10)
+        self.assertIn("output-path", rules(report))
+        self.assertEqual(target.read_text(), "Original")
+
+    def test_pre_release_setext_quickstart(self):
+        for underline in ("==========", "----------"):
+            with self.subTest(underline=underline):
+                text = ("Quickstart\n" + underline + "\n\n```sh\ntrue\n```\n\n"
+                        + "Other\n==========\n\n```sh\nfalse\n```\n")
+                self.create(text)
+                self.assertEqual([b["quickstart"] for b in parse(text)[1]], [True, False])
+                report = verify(self.repo, execute=True)
+                self.assertEqual([row["status"] for row in report["steps"]], ["verified"])
+
+
 class CorruptReviewsTests(RepoTest):
     def test_cyclic_review_and_argument_paths_are_safe(self):
         self.create()
@@ -1199,15 +1379,17 @@ class CorruptReviewsTests(RepoTest):
         self.assertEqual(os.readlink(alias), cycle.name)
 
         valid = self.base / "reviews.json"
-        for script, option, rule in ((proof, "--output", "report-write"),
-                                     (proof, "--evidence", "evidence-write"),
-                                     (gate, "--output", "report-write")):
+        for script, option in ((proof, "--output"),
+                               (proof, "--evidence"),
+                               (gate, "--output")):
             with self.subTest(option=option):
                 code, out, err = run([sys.executable, "-B", str(script), str(self.repo), "--json",
                                       "--reviews", str(valid), option, str(cycle)])
-                self.assertEqual(code, 1)
+                # Unsafe output paths are rejected before execution or writes.
+                self.assertEqual(code, 2)
                 self.assertNotIn(b"Traceback", err)
-                self.assertIn(rule, rules(json.loads(out)))
+                self.assertIn(b"path could not be resolved", err)
+                self.assertFalse(out)
         self.assertFalse(valid.exists())
 
         claim = "Works in 9 environments."
